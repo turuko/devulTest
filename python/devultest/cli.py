@@ -7,8 +7,9 @@ from pathlib import Path
 
 from . import __version__, config, sync
 from .errors import Refused, SetupError
+from . import __version__, config, run, sync
 
-EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP = 0, 1, 2, 3
+from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, Refused, SetupError
 
 
 class _Parser(argparse.ArgumentParser):
@@ -36,6 +37,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true", help="overwrite changes made in the project's copy")
     p.set_defaults(handler=_sync)
 
+    p = commands.add_parser("run", help="run suites and judge each one")
+    p.add_argument("suites", nargs="*", help="suites by name")
+    p.add_argument("--tag", action="append", default=[], help="every suite with this tag (repeatable)")
+    p.add_argument("--set", dest="set_name", help="a set from devultest.toml")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_run)
+
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
@@ -46,6 +54,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"devultest: {e}", file=sys.stderr)
         return EXIT_FAIL
     
+
+def _run(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    machine = config.load_machine(project)
+    suites = run.select(project, args.suites, args.tag, args.set_name)
+    return run.execute(project, machine, suites,
+                       {"suites": args.suites, "tags": args.tag, "set": args.set_name})
+
 
 def _check(args) -> int:
     project = config.load_project(config.find_project(args.project))

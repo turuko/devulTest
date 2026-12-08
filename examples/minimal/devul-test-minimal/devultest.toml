@@ -1,0 +1,26 @@
+[project]
+name = "devultest-minimal"
+godot = "4.7.1"
+
+[paths]
+results = ".devultest/results"
+baselines = "baselines"
+
+[machines.pc-windows]
+platform = "windows"
+rendered = true
+
+[suites.smoke]
+args = []
+engine_args = ["-s", "res://smoke.gd"]
+tags = ["fast"]
+timeout = 30
+
+[suites.smoke_kit]
+args = []
+engine_args = ["-s", "res://smoke_kit.gd"]
+tags = ["fast"]
+timeout = 30
+
+[sets]
+all = { suites = ["*"] }

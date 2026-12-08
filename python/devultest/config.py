@@ -3,6 +3,7 @@
 Strict: an unknown section or key is an error, so a typo can never quietly switch a setting off.
 """
 from __future__ import annotations
+from collections.abc import Iterable
 
 import os
 import re
@@ -18,9 +19,6 @@ MACHINE_ENV = "DEVULTEST_MACHINE_FILE"
 RESERVED_SECTIONS = {"fixtures", "capabilities", "agents", "world"}   # later parts' - accepted, ignored
 PLATFORMS = {"windows", "linux", "macos"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-_REQUIRED = object()
-_KINDS = {str: "a string", bool: "true or false", int: "a whole number", float: "a number",
-          list: "a list", dict: "a table"}
 
 
 @dataclass(frozen=True)
@@ -74,30 +72,60 @@ class _Table:
     def __init__(self, data: object, where: str):
         if not isinstance(data, dict):
             raise SetupError(f"{where} must be a table")
-        self.data = data
+        self.data: dict[str, object] = data
         self.where = where
         self._read: set[str] = set()
 
-    def get(self, key: str, kind: type, default: object = _REQUIRED):
+    def _take(self, key: str, default: object) -> object:
         self._read.add(key)
-        if key not in self.data:
-            if default is _REQUIRED:
-                raise SetupError(f"{self.where}: '{key}' is required")
-            return default
-        value = self.data[key]
-        if kind is float and isinstance(value, int) and not isinstance(value, bool):
-            value = float(value)
-        if not isinstance(value, kind) or (kind in (int, float) and isinstance(value, bool)):
-            raise SetupError(f"{self.where}: '{key}' must be {_KINDS[kind]}, not {value!r}")
+        if key in self.data:
+            return self.data[key]
+        if default is None:
+            raise SetupError(f"{self.where}: '{key}' is required")
+        return default
+
+    def _wrong(self, key: str, kind: str, value: object) -> SetupError:
+        return SetupError(f"{self.where}: '{key}' must be {kind}, not {value!r}")
+
+    def string(self, key: str, default: str | None = None) -> str:
+        value = self._take(key, default)
+        if not isinstance(value, str):
+            raise self._wrong(key, "a string", value)
         return value
 
-    def strings(self, key: str, default: tuple[str, ...] | object = _REQUIRED) -> tuple[str, ...]:
-        values = self.get(key, list, _REQUIRED if default is _REQUIRED else list(default))
-        if not all(isinstance(v, str) for v in values):
-            raise SetupError(f"{self.where}: '{key}' must be a list of strings")
-        return tuple(values)
+    def boolean(self, key: str, default: bool | None = None) -> bool:
+        value = self._take(key, default)
+        if not isinstance(value, bool):
+            raise self._wrong(key, "true or false", value)
+        return value
 
-    def done(self, also_allowed: set[str] = frozenset()) -> None:
+    def whole(self, key: str, default: int | None = None) -> int:
+        value = self._take(key, default)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise self._wrong(key, "a whole number", value)
+        return value
+
+    def number(self, key: str, default: float | None = None) -> float:
+        value = self._take(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise self._wrong(key, "a number", value)
+        return float(value)
+
+    def table(self, key: str, default: dict[str, object] | None = None) -> dict[str, object]:
+        value = self._take(key, default)
+        if not isinstance(value, dict):
+            raise self._wrong(key, "a table", value)
+        return value
+
+    def strings(self, key: str, default: tuple[str, ...] | None = None) -> tuple[str, ...]:
+        value = self._take(key, default)
+        if isinstance(value, tuple):            # only ever the default
+            return value
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise self._wrong(key, "a list of strings", value)
+        return tuple(value)
+
+    def done(self, also_allowed: Iterable[str] = ()) -> None:
         unknown = sorted(set(self.data) - self._read - set(also_allowed))
         if unknown:
             raise SetupError(f"{self.where}: unknown {'key' if len(unknown) == 1 else 'keys'} "
@@ -136,31 +164,31 @@ def _name(name: str, where: str) -> str:
 def load_project(root: Path) -> Project:
     top = _Table(_read_toml(root / PROJECT_FILE), PROJECT_FILE)
 
-    project = _Table(top.get("project", dict), "[project]")
-    name = project.get("name", str)
-    godot = project.get("godot", str)
+    project = _Table(top.table("project"), "[project]")
+    name = project.string("name")
+    godot = project.string("godot")
     project.done()
 
-    paths = _Table(top.get("paths", dict, {}), "[paths]")
-    results = root / paths.get("results", str, ".devultest/results")
-    baselines = root / paths.get("baselines", str, "devultest/baselines")
+    paths = _Table(top.table("paths", {}), "[paths]")
+    results = root / paths.string("results", ".devultest/results")
+    baselines = root / paths.string("baselines", "devultest/baselines")
     paths.done()
 
     machines: dict[str, Machine] = {}
-    for mname, data in top.get("machines", dict).items():
+    for mname, data in top.table("machines").items():
         t = _Table(data, f"[machines.{_name(mname, '[machines]')}]")
-        platform = t.get("platform", str)
+        platform = t.string("platform")
         if platform not in PLATFORMS:
             raise SetupError(f"{t.where}: platform '{platform}' is not one of {sorted(PLATFORMS)}")
-        machines[mname] = Machine(mname, platform, t.get("rendered", bool, False))
+        machines[mname] = Machine(mname, platform, t.boolean("rendered", False))
         t.done()
     if not machines:
         raise SetupError("[machines] lists no machine")
 
     suites: dict[str, Suite] = {}
-    for sname, data in top.get("suites", dict).items():
+    for sname, data in top.table("suites").items():
         t = _Table(data, f"[suites.{_name(sname, '[suites]')}]")
-        timeout = t.get("timeout", float, 300.0)
+        timeout = t.number("timeout", 300.0)
         if timeout <= 0:
             raise SetupError(f"{t.where}: 'timeout' must be above 0")
         suites[sname] = Suite(sname, t.strings("args"), t.strings("tags", ()), timeout,
@@ -170,7 +198,7 @@ def load_project(root: Path) -> Project:
         raise SetupError("[suites] lists no suite")
 
     sets: dict[str, SuiteSet] = {}
-    for set_name, data in top.get("sets", dict, {}).items():
+    for set_name, data in top.table("sets", {}).items():
         t = _Table(data, f"[sets.{set_name}]")
         tags, names = t.strings("tags", ()), t.strings("suites", ())
         t.done()
@@ -182,9 +210,11 @@ def load_project(root: Path) -> Project:
         sets[set_name] = SuiteSet(set_name, tags, names)
 
     tolerances: dict[str, float] = {}
-    for key, value in top.get("tolerances", dict, {}).items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            raise SetupError(f"[tolerances]: '{key}' must be a number, 0 or more")
+    for key, value in top.table("tolerances", {}).items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise SetupError(f"[tolerances]: '{key}' must be a number")
+        if value < 0:
+            raise SetupError(f"[tolerances]: '{key}' must be 0 or more")
         tolerances[key] = float(value)
 
     top.done(also_allowed=RESERVED_SECTIONS)
@@ -209,9 +239,9 @@ def load_machine(project: Project) -> MachineFile:
     if not path.is_file():
         raise SetupError(f"no machine file at {path} - create it, or set {MACHINE_ENV}")
     t = _Table(_read_toml(path), str(path))
-    name = t.get("name", str)
-    godot = Path(t.get("godot", str))
-    jobs = t.get("jobs", int, 1)
+    name = t.string("name")
+    godot = Path(t.string("godot"))
+    jobs = t.whole("jobs", 1)
     t.done(also_allowed={"database"})
     if name not in project.machines:
         raise SetupError(f"{path}: machine '{name}' is not one of {PROJECT_FILE}'s machines "
