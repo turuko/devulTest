@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "devultest"
+description = "Structured test results, baselines and agents for Godot projects."
+requires-python = ">=3.11"
+dependencies = []
+dynamic = ["version"]
+
+[project.scripts]
+devultest = "devultest.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "devultest.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["python"]
