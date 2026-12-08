@@ -1,0 +1,6 @@
+.godot/
+examples/minimal/devul-test-minimal/addons/
+results/
+__pycache__/
+*.egg-info/
+.venv/
