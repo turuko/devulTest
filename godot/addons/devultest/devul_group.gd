@@ -24,7 +24,17 @@ func execute() -> void:
 
 ## The group's last line: it ran to its end.
 func done() -> void:
-	suite.group_completed = true
+	suite.done()
+
+
+## Waits one physics frame, resuming in the entry's own slot.
+func frame() -> void:
+	await suite.frame()
+
+
+## Waits `count` physics frames.
+func frames(count: int) -> void:
+	await suite.frames(count)
 
 
 func check(label: String, ok: bool, detail := "", key := "") -> bool:

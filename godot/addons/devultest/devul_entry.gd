@@ -18,6 +18,13 @@ const LIST_FORMAT := 1
 const DEFAULT_TIMEOUT := 60
 const _Version := preload("devul_version.gd")
 
+## Emitted in this node's own physics slot, every frame: what frame() waits for. The slot is the
+## adapter's physics_priority(), so waiting code resumes where on_physics_frame runs.
+signal physics_slot
+
+## Physics frames since the suite began - what frame budgets count.
+var frame_count := 0
+
 var _kit: DevulKit
 var _suite: DevulSuite
 var _finished := false
@@ -81,8 +88,12 @@ func _ready() -> void:
 
 
 func _physics_process(_delta: float) -> void:
-	if _suite != null and not _suite.stopped:
-		_suite.on_physics_frame()
+	if _suite == null or _suite.stopped:
+		return
+	frame_count += 1
+	if _suite.overran(frame_count):
+		return
+	physics_slot.emit()
 
 
 ## A suite can hold something that holds it back - a group kept past its call keeps its suite.

@@ -12,5 +12,6 @@ func on_ready() -> void:
 	expect_error("never happens")
 	check("a failing check", false, "on purpose")
 	end_section()
-	run_group("broken", preload("res://tests/failures/broken.gd"))
+	await run_group("broken", preload("res://tests/failures/broken.gd"))
+	await run_group("errors after a wait", preload("res://tests/failures/after_wait.gd"), 10)
 	quit(EXIT_OK)

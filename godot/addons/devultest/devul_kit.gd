@@ -70,8 +70,9 @@ func begin_group(name: String) -> void:
 	results.begin_group(name)
 
 
-## Whether the group completed: it said so, and no script error was seen while it ran.
-func end_group(completed: bool) -> bool:
+## Whether the group completed: it said so, and no script error was seen while it ran. `why` says
+## what stopped it, when the caller knows.
+func end_group(completed: bool, why := "") -> bool:
 	_drain()
 	for e in _expected:
 		if e.left > 0:
@@ -81,7 +82,8 @@ func end_group(completed: bool) -> bool:
 	var done := completed and not _group_broken
 	if not done:
 		check("the '%s' group ran to completion" % _group, false,
-				"a script error stopped it early - every assertion after that point never ran")
+				why if not why.is_empty()
+				else "a script error stopped it early - every assertion after that point never ran")
 	_suite_complete = _suite_complete and done
 	results.end_group(done)
 	_group = ""
