@@ -5,10 +5,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, config, sync
-from .errors import Refused, SetupError
-from . import __version__, config, run, sync
+import os
 
+from . import __version__, baseline, config, diff, report, run, sync
 from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, Refused, SetupError
 
 
@@ -42,7 +41,31 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tag", action="append", default=[], help="every suite with this tag (repeatable)")
     p.add_argument("--set", dest="set_name", help="a set from devultest.toml")
     p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.add_argument("--strict", action=argparse.BooleanOptionalAction, default=None,
+                   help="exit 2 when anything changed against the baseline "
+                        "(default: on, except under CI)")    
     p.set_defaults(handler=_run)
+
+    p = commands.add_parser("diff", help="a run against its baseline, or against another run")
+    p.add_argument("run", nargs="?", help="a run id (default: the latest)")
+    p.add_argument("--against", help="another run's id, instead of the baseline")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_diff)
+
+    p = commands.add_parser("accept", help="make a run's results this machine's baseline")
+    p.add_argument("run", nargs="?", help="a run id (default: the latest)")
+    p.add_argument("--suite", action="append", default=[], help="only this suite (repeatable)")
+    p.add_argument("--allow-failures", action="store_true",
+                   help="accept a suite that failed - its failures become the baseline")
+    p.add_argument("--yes", action="store_true", help="do not ask first")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_accept)
+
+    p = commands.add_parser("report", help="show a run's report")
+    p.add_argument("run", nargs="?", help="a run id (default: the latest)")
+    p.add_argument("--format", choices=["text", "md", "junit"], default="text")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_report)
 
     args = parser.parse_args(argv)
     try:
@@ -59,8 +82,80 @@ def _run(args) -> int:
     project = config.load_project(config.find_project(args.project))
     machine = config.load_machine(project)
     suites = run.select(project, args.suites, args.tag, args.set_name)
+    strict = args.strict if args.strict is not None else not os.environ.get("CI")
     return run.execute(project, machine, suites,
-                       {"suites": args.suites, "tags": args.tag, "set": args.set_name})
+                       {"suites": args.suites, "tags": args.tag, "set": args.set_name}, strict)
+
+
+def _diff(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    _, folder, manifest = run.find_run(project, args.run)
+    against = None
+    if args.against:
+        other_id, other_folder, _ = run.find_run(project, args.against)
+        against = (other_id, other_folder)
+    diffs = run.compare_run(project, folder, manifest, against)
+    print(f"run {manifest['run']} ({manifest['machine']}):")
+    print("\n".join(report.diff_block(diffs)))
+    return EXIT_MOVED if any(d.differs for d in diffs.values()) else EXIT_CLEAN
+
+
+def _accept(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    machine = config.load_machine(project)
+    run_id, folder, manifest = run.find_run(project, args.run)
+    if manifest.get("machine") != machine.name:
+        raise Refused(f"run {run_id} was made on '{manifest.get('machine')}', this machine is "
+                      f"'{machine.name}' - a baseline is only accepted on the machine it is for")
+    names = args.suite or list(manifest["suites"])
+    plans = []
+    for name in names:
+        entry = manifest["suites"].get(name)
+        if entry is None:
+            raise SetupError(f"run {run_id} has no suite '{name}'")
+        if entry["status"] in ("setup", "timeout", "crash"):
+            raise Refused(f"'{name}' ended in {entry['status']} in run {run_id} - "
+                          "its results cannot be a baseline")
+        if entry["status"] == "fail" and not args.allow_failures:
+            raise Refused(f"'{name}' failed in run {run_id} - fix it, or accept it with "
+                          "--allow-failures")
+        results = run.records.read(folder / f"{name}.jsonl")
+        path = baseline.path_for(project, machine.name, name)
+        snap = baseline.snapshot(results)
+        d = diff.compare(name, snap, baseline.load(path), project.tolerances, "the baseline")
+        plans.append((name, results, snap, path, d))
+
+    for _, _, _, _, d in plans:
+        print("\n".join(report.diff_lines(d)))
+    if manifest["git"].get("dirty"):
+        print(f"note: run {run_id} was made from a tree with uncommitted changes")
+    to_write = [p for p in plans if p[4].against is None or p[4].differs]
+    if not to_write:
+        print("every baseline already matches this run - nothing to write")
+        return EXIT_CLEAN
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise Refused("accept asks before writing - run it in a terminal, or pass --yes")
+        answer = input(f"write {len(to_write)} baseline(s) for {machine.name}? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            print("nothing written")
+            return EXIT_FAIL
+    for name, results, snap, path, _ in to_write:
+        baseline.write(path, snap, suite=name, machine=machine.name, run_id=run_id,
+                       git=manifest["git"], header=results.header or {})
+        print(f"wrote {path.relative_to(project.root)}")
+    return EXIT_CLEAN
+
+
+def _report(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    _, folder, _ = run.find_run(project, args.run)
+    name = {"text": "report.txt", "md": "report.md", "junit": "junit.xml"}[args.format]
+    path = folder / name
+    if not path.is_file():
+        raise SetupError(f"{path} does not exist - the run may predate reports")
+    print(path.read_text(encoding="utf-8"), end="")
+    return EXIT_CLEAN
 
 
 def _check(args) -> int:

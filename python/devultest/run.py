@@ -9,9 +9,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, judge, launch, records, sync
+from . import __version__, baseline, diff, judge, launch, records, report, sync
 from .config import MachineFile, Project, Suite
-from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_SETUP, SetupError
+from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, SetupError
 
 MANIFEST_FORMAT = 1
 
@@ -73,6 +73,44 @@ def _new_run_folder(results: Path, short_commit: str | None) -> tuple[str, Path]
     return run_id, folder
 
 
+def find_run(project: Project, run_id: str | None) -> tuple[str, Path, dict]:
+    """A run by id, or the latest - with its folder and manifest."""
+    if run_id is None:
+        latest = project.results / "latest"
+        if not latest.is_file():
+            raise SetupError("no runs yet - devultest run first")
+        run_id = latest.read_text(encoding="utf-8").strip()
+    folder = project.results / run_id
+    try:
+        manifest = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise SetupError(f"no readable run '{run_id}' in {project.results}") from e
+    return run_id, folder, manifest
+
+
+def compare_run(project: Project, folder: Path, manifest: dict,
+                against: tuple[str, Path] | None = None) -> dict[str, diff.SuiteDiff]:
+    """Every suite that ran to a verdict, against its baseline on the run's machine - or against
+    another run's results, when one is given."""
+    diffs: dict[str, diff.SuiteDiff] = {}
+    for name, entry in manifest["suites"].items():
+        if entry["status"] not in ("pass", "fail"):
+            continue
+        results = records.read(folder / f"{name}.jsonl")
+        if results is None:
+            continue
+        if against is None:
+            before = baseline.load(baseline.path_for(project, manifest["machine"], name))
+            label = "the baseline"
+        else:
+            other = records.read(against[1] / f"{name}.jsonl")
+            before = baseline.snapshot(other) if other else None
+            label = f"run {against[0]}"
+        diffs[name] = diff.compare(name, baseline.snapshot(results), before,
+                                   project.tolerances, label)
+    return diffs
+
+
 def _one(project: Project, godot: Path, suite: Suite, folder: Path) -> dict:
     results_file = folder / f"{suite.name}.jsonl"
     log_file = folder / f"{suite.name}.log"
@@ -97,7 +135,8 @@ def _one(project: Project, godot: Path, suite: Suite, folder: Path) -> dict:
     }
     
     
-def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: dict) -> int:
+def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: dict,
+            strict: bool) -> int:
     if not machine.godot.is_file():
         raise SetupError(f"no Godot at {machine.godot} (from {machine.path})")
     kit = project.root / "addons" / sync.ADDON
@@ -119,7 +158,7 @@ def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: 
         for future in as_completed(futures):
             suite = futures[future]
             done[suite.name] = future.result()
-            _print_suite(suite.name, done[suite.name])
+            print("\n".join(report.suite_lines(suite.name, done[suite.name], limit=5)))
 
     statuses = {entry["status"] for entry in done.values()}
     code = EXIT_SETUP if "setup" in statuses else EXIT_CLEAN if statuses == {"pass"} else EXIT_FAIL
@@ -129,33 +168,28 @@ def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: 
         "platform": project.machines[machine.name].platform,
         "godot": {"path": str(machine.godot),
                   **next((e["godot"] for e in done.values() if e["godot"]["version"]), {})},
-        "git": git, "asked": asked,
+        "git": git, "asked": asked, "strict": strict,
         "started": started.isoformat(timespec="seconds"),
         "ended": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "suites": {s.name: done[s.name] for s in suites},
-        "exit": code,
     }
+
+    diffs = compare_run(project, folder, manifest)
+    if code == EXIT_CLEAN and strict and any(d.changes for d in diffs.values()):
+        code = EXIT_MOVED
+    manifest["exit"] = code
+    manifest["diff"] = {name: {"against": d.against, "changes": d.changes,
+                               "newly_failing": len(d.newly_failing), "moved": len(d.moved)}
+                        for name, d in diffs.items()}
+
     (folder / "run.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
                                      encoding="utf-8")
+    (folder / "report.txt").write_text(report.text(manifest, diffs), encoding="utf-8")
+    (folder / "report.md").write_text(report.markdown(manifest, diffs), encoding="utf-8")
+    (folder / "junit.xml").write_text(report.junit(manifest, folder), encoding="utf-8")
     (project.results / "latest").write_text(run_id + "\n", encoding="utf-8")
-    word = {EXIT_CLEAN: "PASS", EXIT_FAIL: "FAIL", EXIT_SETUP: "SETUP"}[code]
-    print(f"run {run_id}: {word} ({len(suites)} suites, {_duration(time.monotonic() - clock)})")
+
+    print("\n".join(report.diff_block(diffs, limit=10)))
+    print(f"run {run_id}: {report.WORDS[code]} ({len(suites)} suites, "
+          f"{report.duration(time.monotonic() - clock)})")
     return code
-
-
-def _print_suite(name: str, entry: dict) -> None:
-    print(f"  {name:<12} {entry['status'].upper():<8} {entry['checks']:>5} checks  "
-          f"{_duration(entry['duration_s'])}")
-    if entry["status"] != "pass":
-        for reason in entry["reasons"]:
-            print(f"      {reason['text']}")
-        for label in entry["failed"][:5]:
-            print(f"      FAIL  {label}")
-        if len(entry["failed"]) > 5:
-            print(f"      … and {len(entry['failed']) - 5} more")
-
-
-def _duration(seconds: float) -> str:
-    if seconds < 60:
-        return f"{seconds:.1f} s"
-    return f"{int(seconds // 60)} min {int(seconds % 60)} s"
