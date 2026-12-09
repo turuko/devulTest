@@ -34,12 +34,18 @@ func exit_code() -> int:
 	return 0 if failures == 0 else 1
 
 
-func finish(code: int) -> void:
+func finish(code: int) -> int:
 	_drain()
+	if not _group.is_empty():
+		end_group(false)
+	if not _suite.is_empty():
+		end_suite()
+	var final := maxi(code, exit_code())
 	if _logger != null:
 		OS.remove_logger(_logger)
 		_logger = null
-	results.finish(code)
+	results.finish(final)
+	return final
 
 
 func begin_suite(name: String) -> void:
@@ -95,8 +101,13 @@ func check(label: String, ok: bool, detail := "", key := "") -> bool:
 
 
 func _check_key(label: String, explicit: String) -> String:
-	var base := explicit if not explicit.is_empty() \
-			else "%s.%s.%s" % [_suite, _group, slug(label)]
+	var base := explicit
+	if base.is_empty():
+		var parts := PackedStringArray([_suite])
+		if not _group.is_empty():
+			parts.append(slug(_group))
+		parts.append(slug(label))
+		base = ".".join(parts)
 	var used: int = _check_keys.get(base, 0)
 	_check_keys[base] = used + 1
 	if used == 0:
