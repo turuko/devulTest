@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://addons/devultest/devul_entry.gd" id="1_entry"]
+
+[node name="DevulEntry" type="Node"]
+script = ExtResource("1_entry")

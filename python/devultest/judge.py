@@ -60,10 +60,10 @@ def judge(exit_code: int, timed_out: bool, results: ResultsFile | None, log: str
         for what in results.incomplete:
             v.add("fail", f"{what} did not complete")
 
-    if v.leaks:
-        v.add("fail", _n(len(v.leaks), "leak warning") + " in the log")
     if exit_code == 0 and v.argues("fail"):
         v.add("fail", "Godot exited with 0, though its results record failures")
+    if v.leaks:
+        v.add("fail", _n(len(v.leaks), "leak warning") + " in the log")
     if exit_code not in (0, 3) and not v.argues("timeout", "crash", "fail"):
         v.add("fail", f"Godot exited with {exit_code}, but its results record no failure")
 
