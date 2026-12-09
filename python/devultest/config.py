@@ -60,7 +60,10 @@ class Project:
     adapter: str | None           # res:// script, or None
     sets: dict[str, SuiteSet]
     tolerances: dict[str, float]
-
+    sets: dict[str, SuiteSet]
+    tolerances: dict[str, float]
+    engine_args: tuple[str, ...] = ()       # from [run]: added to every suite's Godot command
+    
 
 @dataclass(frozen=True)
 class MachineFile:
@@ -228,9 +231,13 @@ def load_project(root: Path) -> Project:
             raise SetupError(f"[tolerances]: '{key}' must be 0 or more")
         tolerances[key] = float(value)
 
+    run_table = _Table(top.table("run", {}), "[run]")
+    engine_args = run_table.strings("engine_args", ())
+    run_table.done()
+
     top.done(also_allowed=RESERVED_SECTIONS)
     return Project(root, name, godot, results, baselines, suites_path, machines, fixtures,
-                   adapter, sets, tolerances)
+                   adapter, sets, tolerances, engine_args=engine_args)
 
 
 def machine_file_path() -> Path:

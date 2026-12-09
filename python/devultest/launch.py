@@ -26,8 +26,8 @@ ENTRY = "res://addons/devultest/devul_entry.tscn"
 
 def command_for(godot: Path, project: Project, suite: Suite, results_file: Path,
                 params: list[str] = ()) -> list[str]:
-    command = [str(godot), "--headless", "--path", str(project.root), ENTRY, "--",
-               "--devul-suite", suite.path, "--devul-results", str(results_file)]
+    command = [str(godot), "--headless", *project.engine_args, "--path", str(project.root),
+               ENTRY, "--", "--devul-suite", suite.path, "--devul-results", str(results_file)]
     if suite.fixture:
         command += ["--devul-fixture", project.fixtures[suite.fixture]]
     if project.adapter:
@@ -35,6 +35,18 @@ def command_for(godot: Path, project: Project, suite: Suite, results_file: Path,
     for p in params:
         command += ["--devul-param", p]
     return command
+
+
+def import_command(godot: Path, root: Path) -> list[str]:
+    """Godot's editor, headless: imports every resource and builds the class cache, then quits."""
+    return [str(godot), "--headless", "--path", str(root), "--import"]
+
+
+def require_imported(root: Path) -> None:
+    """A fresh checkout has no .godot folder - no imported resources and no class cache, so no
+    class_name resolves. Say so plainly rather than let every suite fail on it."""
+    if not (root / ".godot").is_dir():
+        raise SetupError(f"{root} has never been imported - run devultest import first")
 
 
 def launch(command: list[str], timeout: float, log_file: Path) -> Launched:

@@ -55,6 +55,7 @@ def list_suites(project: Project, machine: MachineFile, fresh: bool = False) -> 
 def _ask_godot(project: Project, machine: MachineFile) -> dict:
     if not machine.godot.is_file():
         raise SetupError(f"no Godot at {machine.godot} (from {machine.path})")
+    launch.require_imported(project.root)
     work = _work(project)
     out, log = work / "suites.list.json", work / "suites.list.log"
     out.unlink(missing_ok=True)

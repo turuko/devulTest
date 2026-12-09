@@ -7,7 +7,7 @@ from pathlib import Path
 
 import os
 
-from . import __version__, baseline, config, diff, listing, report, run, sync
+from . import __version__, baseline, config, diff, launch, listing, report, run, sync
 from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, Refused, SetupError
 
 
@@ -36,6 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true", help="overwrite changes made in the project's copy")
     p.set_defaults(handler=_sync)
 
+    p = commands.add_parser("import", help="import the project's resources, as the editor would")
+    p.add_argument("--timeout", type=float, default=600.0, help="seconds before giving up (600)")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_import)
+
     p = commands.add_parser("run", help="run suites and judge each one")
     p.add_argument("suites", nargs="*", help="suites by name")
     p.add_argument("--tag", action="append", default=[], help="every suite with this tag (repeatable)")
@@ -56,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("run", nargs="?", help="a run id (default: the latest)")
     p.add_argument("--against", help="another run's id, instead of the baseline")
     p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.add_argument("--from", dest="from_folder", type=Path,
+                   help="a run folder from elsewhere - a CI run's results, downloaded")
     p.set_defaults(handler=_diff)
 
     p = commands.add_parser("accept", help="make a run's results this machine's baseline")
@@ -65,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="accept a suite that failed - its failures become the baseline")
     p.add_argument("--yes", action="store_true", help="do not ask first")
     p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.add_argument("--from", dest="from_folder", type=Path,
+                   help="a run folder from elsewhere - a CI run's results, downloaded")
     p.set_defaults(handler=_accept)
 
     p = commands.add_parser("report", help="show a run's report")
@@ -113,7 +122,10 @@ def _list(args) -> int:
 
 def _diff(args) -> int:
     project = config.load_project(config.find_project(args.project))
-    _, folder, manifest = run.find_run(project, args.run)
+    if args.from_folder is not None:
+        _, folder, manifest = run.read_run_folder(args.from_folder)
+    else:
+        _, folder, manifest = run.find_run(project, args.run)
     against = None
     if args.against:
         other_id, other_folder, _ = run.find_run(project, args.against)
@@ -126,11 +138,23 @@ def _diff(args) -> int:
 
 def _accept(args) -> int:
     project = config.load_project(config.find_project(args.project))
-    machine = config.load_machine(project)
-    run_id, folder, manifest = run.find_run(project, args.run)
-    if manifest.get("machine") != machine.name:
-        raise Refused(f"run {run_id} was made on '{manifest.get('machine')}', this machine is "
-                      f"'{machine.name}' - a baseline is only accepted on the machine it is for")
+    if args.from_folder is not None:
+        if args.run:
+            raise SetupError("give a run id or --from, not both")
+        run_id, folder, manifest = run.read_run_folder(args.from_folder)
+        target = manifest.get("machine")
+        if manifest.get("project") != project.name:
+            raise Refused(f"run {run_id} is of '{manifest.get('project')}', not '{project.name}'")
+        if target not in project.machines:
+            raise Refused(f"run {run_id} was made on '{target}', which {config.PROJECT_FILE} "
+                          "does not list")
+    else:
+        machine = config.load_machine(project)
+        run_id, folder, manifest = run.find_run(project, args.run)
+        target = machine.name
+        if manifest.get("machine") != target:
+            raise Refused(f"run {run_id} was made on '{manifest.get('machine')}', this machine is "
+                          f"'{target}' - accept another machine's run with --from")
     names = args.suite or list(manifest["suites"])
     plans = []
     for name in names:
@@ -144,7 +168,7 @@ def _accept(args) -> int:
             raise Refused(f"'{name}' failed in run {run_id} - fix it, or accept it with "
                           "--allow-failures")
         results = run.records.read(folder / f"{name}.jsonl")
-        path = baseline.path_for(project, machine.name, name)
+        path = baseline.path_for(project, target, name)
         snap = baseline.snapshot(results)
         d = diff.compare(name, snap, baseline.load(path), project.tolerances, "the baseline")
         plans.append((name, results, snap, path, d))
@@ -160,12 +184,12 @@ def _accept(args) -> int:
     if not args.yes:
         if not sys.stdin.isatty():
             raise Refused("accept asks before writing - run it in a terminal, or pass --yes")
-        answer = input(f"write {len(to_write)} baseline(s) for {machine.name}? [y/N] ")
+        answer = input(f"write {len(to_write)} baseline(s) for {target}? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             print("nothing written")
             return EXIT_FAIL
     for name, results, snap, path, _ in to_write:
-        baseline.write(path, snap, suite=name, machine=machine.name, run_id=run_id,
+        baseline.write(path, snap, suite=name, machine=target, run_id=run_id,
                        git=manifest["git"], header=results.header or {})
         print(f"wrote {path.relative_to(project.root)}")
     return EXIT_CLEAN
@@ -219,6 +243,21 @@ def _sync(args) -> int:
         for f in files:
             print(f"  {label:<8} {f}")
     print("open the project in the editor once (or run Godot with --import) to register its classes")
+    return EXIT_CLEAN
+
+
+def _import(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    machine = config.load_machine(project)
+    if not machine.godot.is_file():
+        raise SetupError(f"no Godot at {machine.godot} (from {machine.path})")
+    log = project.root / ".devultest" / "import.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    done = launch.launch(launch.import_command(machine.godot, project.root), args.timeout, log)
+    if done.timed_out or done.exit_code != 0:
+        raise SetupError(f"the import failed (exit {done.exit_code}"
+                         f"{', timed out' if done.timed_out else ''}) - see {log}")
+    print(f"imported {project.name} in {report.duration(done.duration)}")
     return EXIT_CLEAN
 
 

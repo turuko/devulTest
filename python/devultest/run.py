@@ -74,6 +74,15 @@ def _new_run_folder(results: Path, short_commit: str | None) -> tuple[str, Path]
     return run_id, folder
 
 
+def read_run_folder(folder: Path) -> tuple[str, Path, dict]:
+    """A run's folder from anywhere - a CI run's results, downloaded - with its id and manifest."""
+    try:
+        manifest = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise SetupError(f"no readable run.json in {folder}") from e
+    return str(manifest.get("run", folder.name)), folder, manifest
+
+
 def find_run(project: Project, run_id: str | None) -> tuple[str, Path, dict]:
     """A run by id, or the latest - with its folder and manifest."""
     if run_id is None:
@@ -82,11 +91,9 @@ def find_run(project: Project, run_id: str | None) -> tuple[str, Path, dict]:
             raise SetupError("no runs yet - devultest run first")
         run_id = latest.read_text(encoding="utf-8").strip()
     folder = project.results / run_id
-    try:
-        manifest = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        raise SetupError(f"no readable run '{run_id}' in {project.results}") from e
-    return run_id, folder, manifest
+    if not (folder / "run.json").is_file():
+        raise SetupError(f"no readable run '{run_id}' in {project.results}")
+    return read_run_folder(folder)
 
 
 def compare_run(project: Project, folder: Path, manifest: dict,
@@ -149,6 +156,7 @@ def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: 
             strict: bool, params: list[str] = ()) -> int:
     if not machine.godot.is_file():
         raise SetupError(f"no Godot at {machine.godot} (from {machine.path})")
+    launch.require_imported(project.root)
     kit = project.root / "addons" / sync.ADDON
     if kit.is_dir() and sync.addon_version(kit) != __version__:
         print(f"warning: the project has kit {sync.addon_version(kit)}, this devultest is "
