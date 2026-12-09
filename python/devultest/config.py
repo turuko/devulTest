@@ -16,7 +16,7 @@ from .errors import SetupError
 
 PROJECT_FILE = "devultest.toml"
 MACHINE_ENV = "DEVULTEST_MACHINE_FILE"
-RESERVED_SECTIONS = {"fixtures", "capabilities", "agents", "world"}   # later parts' - accepted, ignored
+RESERVED_SECTIONS = {"capabilities", "agents", "world"}   # later parts' - accepted, ignored
 PLATFORMS = {"windows", "linux", "macos"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
@@ -30,11 +30,14 @@ class Machine:
 
 @dataclass(frozen=True)
 class Suite:
+    """A suite as Godot listed it: where its suite.gd is and what it declares - or, when it
+    cannot run, why."""
     name: str
-    args: tuple[str, ...]
+    path: str                     # res:// path of its suite.gd
     tags: tuple[str, ...]
     timeout: float
-    engine_args: tuple[str, ...]
+    fixture: str                  # its key in [fixtures], or ""
+    problem: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,8 +54,10 @@ class Project:
     godot: str
     results: Path
     baselines: Path
+    suites_path: str              # relative to the project, e.g. "Tools/Tests"
     machines: dict[str, Machine]
-    suites: dict[str, Suite]
+    fixtures: dict[str, str]      # key -> res:// scene
+    adapter: str | None           # res:// script, or None
     sets: dict[str, SuiteSet]
     tolerances: dict[str, float]
 
@@ -161,17 +166,27 @@ def _name(name: str, where: str) -> str:
     return name
 
 
+def _res(path: str, where: str) -> str:
+    if not path.startswith("res://"):
+        raise SetupError(f"{where}: '{path}' must be a res:// path")
+    return path
+
+
 def load_project(root: Path) -> Project:
     top = _Table(_read_toml(root / PROJECT_FILE), PROJECT_FILE)
 
     project = _Table(top.table("project"), "[project]")
     name = project.string("name")
     godot = project.string("godot")
+    adapter = project.string("adapter", "") or None
     project.done()
+    if adapter is not None:
+        _res(adapter, "[project] adapter")
 
     paths = _Table(top.table("paths", {}), "[paths]")
     results = root / paths.string("results", ".devultest/results")
     baselines = root / paths.string("baselines", "devultest/baselines")
+    suites_path = paths.string("suites", "tests").strip("/")
     paths.done()
 
     machines: dict[str, Machine] = {}
@@ -185,17 +200,16 @@ def load_project(root: Path) -> Project:
     if not machines:
         raise SetupError("[machines] lists no machine")
 
-    suites: dict[str, Suite] = {}
-    for sname, data in top.table("suites").items():
-        t = _Table(data, f"[suites.{_name(sname, '[suites]')}]")
-        timeout = t.number("timeout", 300.0)
-        if timeout <= 0:
-            raise SetupError(f"{t.where}: 'timeout' must be above 0")
-        suites[sname] = Suite(sname, t.strings("args"), t.strings("tags", ()), timeout,
-                              t.strings("engine_args", ()))
-        t.done()
-    if not suites:
-        raise SetupError("[suites] lists no suite")
+    if "suites" in top.data:
+        raise SetupError("[suites] is gone - suites declare themselves in their suite.gd now "
+                         "(devulTest 0.2): remove the table and set [paths] suites")
+
+    fixtures: dict[str, str] = {}
+    for key, value in top.table("fixtures", {}).items():
+        _name(key, "[fixtures]")
+        if not isinstance(value, str):
+            raise SetupError(f"[fixtures]: '{key}' must be a res:// path")
+        fixtures[key] = _res(value, f"[fixtures] {key}")
 
     sets: dict[str, SuiteSet] = {}
     for set_name, data in top.table("sets", {}).items():
@@ -204,9 +218,6 @@ def load_project(root: Path) -> Project:
         t.done()
         if not tags and not names:
             raise SetupError(f"{t.where}: needs 'tags' or 'suites'")
-        for n in names:
-            if n != "*" and n not in suites:
-                raise SetupError(f"{t.where}: names suite '{n}', which [suites] does not have")
         sets[set_name] = SuiteSet(set_name, tags, names)
 
     tolerances: dict[str, float] = {}
@@ -218,7 +229,8 @@ def load_project(root: Path) -> Project:
         tolerances[key] = float(value)
 
     top.done(also_allowed=RESERVED_SECTIONS)
-    return Project(root, name, godot, results, baselines, machines, suites, sets, tolerances)
+    return Project(root, name, godot, results, baselines, suites_path, machines, fixtures,
+                   adapter, sets, tolerances)
 
 
 def machine_file_path() -> Path:

@@ -1,0 +1,16 @@
+extends DevulSuite
+## Fails on purpose, in every way the runner must report: an unexpected error, an expected one
+## that never comes, a failing check, and a group a script error stops before done().
+
+const TAGS := ["fails"]
+const TIMEOUT := 30
+
+
+func on_ready() -> void:
+	section("errors")
+	push_error("unexpected on purpose")
+	expect_error("never happens")
+	check("a failing check", false, "on purpose")
+	end_section()
+	run_group("broken", preload("res://tests/failures/broken.gd"))
+	quit(EXIT_OK)

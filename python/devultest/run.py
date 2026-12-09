@@ -16,19 +16,20 @@ from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, SetupError
 MANIFEST_FORMAT = 1
 
 
-def select(project: Project, names: list[str], tags: list[str], set_name: str | None) -> list[Suite]:
+def select(project: Project, listed: dict[str, Suite], names: list[str], tags: list[str],
+           set_name: str | None) -> list[Suite]:
     chosen: set[str] = set()
 
     def take(by_name: tuple[str, ...] | list[str], by_tag: tuple[str, ...] | list[str]) -> None:
         for n in by_name:
             if n == "*":
-                chosen.update(project.suites)
-            elif n in project.suites:
+                chosen.update(listed)
+            elif n in listed:
                 chosen.add(n)
             else:
-                raise SetupError(f"no suite called '{n}' (suites: {', '.join(project.suites)})")
+                raise SetupError(f"no suite called '{n}' (suites: {', '.join(listed)})")
         for t in by_tag:
-            tagged = [s.name for s in project.suites.values() if t in s.tags]
+            tagged = [s.name for s in listed.values() if t in s.tags]
             if not tagged:
                 raise SetupError(f"no suite is tagged '{t}'")
             chosen.update(tagged)
@@ -42,8 +43,8 @@ def select(project: Project, names: list[str], tags: list[str], set_name: str | 
         if "all" in project.sets:
             take(project.sets["all"].suites, project.sets["all"].tags)
         else:
-            chosen.update(project.suites)
-    return [s for s in project.suites.values() if s.name in chosen]
+            chosen.update(listed)
+    return [s for s in listed.values() if s.name in chosen]
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -111,10 +112,12 @@ def compare_run(project: Project, folder: Path, manifest: dict,
     return diffs
 
 
-def _one(project: Project, godot: Path, suite: Suite, folder: Path) -> dict:
+def _one(project: Project, godot: Path, suite: Suite, folder: Path, params: list[str]) -> dict:
+    if suite.problem:
+        return _unrun(suite.problem)
     results_file = folder / f"{suite.name}.jsonl"
     log_file = folder / f"{suite.name}.log"
-    done = launch.launch(launch.command_for(godot, project.root, suite, results_file),
+    done = launch.launch(launch.command_for(godot, project, suite, results_file, params),
                          suite.timeout, log_file)
     results = records.read(results_file)
     verdict = judge.judge(done.exit_code, done.timed_out, results,
@@ -134,9 +137,16 @@ def _one(project: Project, godot: Path, suite: Suite, folder: Path) -> dict:
         "godot": {"version": header.get("godot"), "hash": header.get("godot_hash")},
     }
     
+
+def _unrun(problem: str) -> dict:
+    """A suite the listing found but that cannot run: a broken setup, never launched."""
+    return {"command": [], "exit": EXIT_SETUP, "duration_s": 0.0, "status": "setup",
+            "reasons": [{"status": "setup", "text": problem}], "checks": 0, "failed": [],
+            "errors": 0, "warnings": 0, "leaks": [], "godot": {"version": None, "hash": None}}
+    
     
 def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: dict,
-            strict: bool) -> int:
+            strict: bool, params: list[str] = ()) -> int:
     if not machine.godot.is_file():
         raise SetupError(f"no Godot at {machine.godot} (from {machine.path})")
     kit = project.root / "addons" / sync.ADDON
@@ -154,7 +164,8 @@ def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: 
 
     done: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=machine.jobs) as pool:
-        futures = {pool.submit(_one, project, machine.godot, s, folder): s for s in order}
+        futures = {pool.submit(_one, project, machine.godot, s, folder, list(params)): s
+                   for s in order}
         for future in as_completed(futures):
             suite = futures[future]
             done[suite.name] = future.result()

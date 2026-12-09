@@ -21,9 +21,20 @@ class Launched:
     timed_out: bool
 
 
-def command_for(godot: Path, root: Path, suite: Suite, results_file: Path) -> list[str]:
-    return [str(godot), "--headless", "--path", str(root), *suite.engine_args,
-            "--", *suite.args, "--devul-results", str(results_file)]
+ENTRY = "res://addons/devultest/devul_entry.tscn"
+
+
+def command_for(godot: Path, project: Project, suite: Suite, results_file: Path,
+                params: list[str] = ()) -> list[str]:
+    command = [str(godot), "--headless", "--path", str(project.root), ENTRY, "--",
+               "--devul-suite", suite.path, "--devul-results", str(results_file)]
+    if suite.fixture:
+        command += ["--devul-fixture", project.fixtures[suite.fixture]]
+    if project.adapter:
+        command += ["--devul-adapter", project.adapter]
+    for p in params:
+        command += ["--devul-param", p]
+    return command
 
 
 def launch(command: list[str], timeout: float, log_file: Path) -> Launched:

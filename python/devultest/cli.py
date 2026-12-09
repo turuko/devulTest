@@ -7,7 +7,7 @@ from pathlib import Path
 
 import os
 
-from . import __version__, baseline, config, diff, report, run, sync
+from . import __version__, baseline, config, diff, listing, report, run, sync
 from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, Refused, SetupError
 
 
@@ -40,11 +40,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("suites", nargs="*", help="suites by name")
     p.add_argument("--tag", action="append", default=[], help="every suite with this tag (repeatable)")
     p.add_argument("--set", dest="set_name", help="a set from devultest.toml")
+    p.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                   help="a suite parameter, given to every suite chosen (repeatable)")
     p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
     p.add_argument("--strict", action=argparse.BooleanOptionalAction, default=None,
                    help="exit 2 when anything changed against the baseline "
                         "(default: on, except under CI)")    
     p.set_defaults(handler=_run)
+
+    p = commands.add_parser("list", help="ask Godot which suites the project has, and show them")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_list)
 
     p = commands.add_parser("diff", help="a run against its baseline, or against another run")
     p.add_argument("run", nargs="?", help="a run id (default: the latest)")
@@ -81,10 +87,28 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args) -> int:
     project = config.load_project(config.find_project(args.project))
     machine = config.load_machine(project)
-    suites = run.select(project, args.suites, args.tag, args.set_name)
+    for p in args.param:
+        if "=" not in p:
+            raise SetupError(f"--param '{p}' is not NAME=VALUE")
+    listed = listing.list_suites(project, machine)
+    suites = run.select(project, listed, args.suites, args.tag, args.set_name)
     strict = args.strict if args.strict is not None else not os.environ.get("CI")
     return run.execute(project, machine, suites,
-                       {"suites": args.suites, "tags": args.tag, "set": args.set_name}, strict)
+                       {"suites": args.suites, "tags": args.tag, "set": args.set_name,
+                        "params": args.param}, strict, args.param)
+
+
+def _list(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    machine = config.load_machine(project)
+    listed = listing.list_suites(project, machine, fresh=True)
+    for s in listed.values():
+        if s.problem:
+            print(f"  {s.name:<12} CANNOT RUN  {s.problem}")
+        else:
+            print(f"  {s.name:<12} {','.join(s.tags) or '-':<14} {s.timeout:>5g} s  "
+                  f"{s.fixture or '-':<10} {s.path}")
+    return EXIT_SETUP if any(s.problem for s in listed.values()) else EXIT_CLEAN
 
 
 def _diff(args) -> int:
@@ -168,9 +192,10 @@ def _check(args) -> int:
     print(f"godot      {project.godot} wanted; {machine.godot}{'' if found else '  - NOT FOUND'}")
     print(f"results    {project.results}")
     print(f"baselines  {project.baselines / machine.name}")
-    for s in project.suites.values():
-        print(f"suite      {s.name:<10} {' '.join(s.args):<14} {','.join(s.tags) or '-':<12} "
-              f"{s.timeout:g} s")
+    print(f"suites     {project.root / project.suites_path}  (devultest list shows them)")
+    for key, scene in project.fixtures.items():
+        print(f"fixture    {key:<10} {scene}")
+    print(f"adapter    {project.adapter or '-'}")
     for st in project.sets.values():
         print(f"set        {st.name:<10} tags {','.join(st.tags) or '-'}  suites {','.join(st.suites) or '-'}")
     kit = project.root / "addons" / sync.ADDON
