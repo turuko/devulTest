@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import store
+from . import store, work
 from .settings import Settings
 
 
@@ -32,4 +33,30 @@ def main(args, settings: Settings) -> int:
                     source = row["source"] + (f" #{row['ci_attempt']}" if row["ci_attempt"] else "")
                     print(f"  {row['run']:<26} {row['machine']:<11} {source:<6} "
                           f"{row['branch'] or '-':<14} exit {row['exit']}   {row['suite_list'] or ''}")
+            case "work":
+                _work(db, args)
     return EXIT_CLEAN
+
+
+def _work(db, args) -> None:
+    work.expire_leases(db)
+    match args.work_command:
+        case "list":
+            found = work.items(db, statuses=None if args.all else ("open",))
+            print(readout.work_items(found) if found else "no open items")
+        case "show":
+            print(readout.work_item(work.show(db, args.id)))
+        case "claim":
+            if args.minutes < 1:
+                raise Refused("a lease lasts at least a minute")
+            expires = work.claim(db, args.id, args.holder, args.minutes)
+            print(f"item #{args.id} leased to {args.holder} until {expires}")
+        case "release":
+            work.release(db, args.id, args.holder, args.reason)
+            print(f"item #{args.id} released by {args.holder}")
+        case "close":
+            work.close(db, args.id, "fleet", args.reason)
+            print(f"item #{args.id} closed")
+        case "reopen":
+            work.reopen(db, args.id, "fleet")
+            print(f"item #{args.id} reopened")

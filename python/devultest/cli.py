@@ -130,6 +130,25 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("name")
     q = fleet.add_parser("runs", help="the latest runs in")
     q.add_argument("--limit", type=int, default=20)
+    q = fleet.add_parser("work", help="work items: list, show, claim, release, close, reopen")
+    items = q.add_subparsers(dest="work_command", required=True, metavar="command")
+    w = items.add_parser("list", help="open items")
+    w.add_argument("--all", action="store_true", help="every item, cleared and closed too")
+    w = items.add_parser("show", help="one item: what it is, its runs and its log")
+    w.add_argument("id", type=int)
+    w = items.add_parser("claim", help="lease an open item")
+    w.add_argument("id", type=int)
+    w.add_argument("--as", dest="holder", required=True, help="who holds the lease")
+    w.add_argument("--minutes", type=int, default=30, help="how long it lasts (30)")
+    w = items.add_parser("release", help="give a lease back")
+    w.add_argument("id", type=int)
+    w.add_argument("--as", dest="holder", required=True, help="who holds the lease")
+    w.add_argument("--reason", default="")
+    w = items.add_parser("close", help="close an item by hand - it stays closed")
+    w.add_argument("id", type=int)
+    w.add_argument("--reason", default="")
+    w = items.add_parser("reopen", help="reopen a cleared or closed item")
+    w.add_argument("id", type=int)
     p.set_defaults(handler=_fleet)
 
     args = parser.parse_args(argv)
@@ -275,6 +294,8 @@ def _push(args) -> int:
         _, folder, _ = run.find_run(project, args.run)
     result = push.push(folder, args.to)
     print(f"{result['status']}: run {result['run']} of {result['project']} on {result['machine']}")
+    for action, item in result.get("work", []):
+        print(f"  item #{item}: {action}")
     return EXIT_CLEAN
 
 

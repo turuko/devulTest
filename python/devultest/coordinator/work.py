@@ -1,0 +1,259 @@
+"""Work items: what CI runs raise for an agent to look at. One item per suite that failed, moved or
+broke, de-duplicated by signature; leased to one holder at a time; cleared once every line it was
+seen on runs without it; reopened if it comes back. All of it deterministic - no agent decides any
+of this (59)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from ..errors import Refused
+
+BROKEN = ("timeout", "crash", "setup")
+VERDICTS = "('pass', 'fail', 'timeout', 'crash', 'setup')"
+LEASE_MINUTES = 30
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(when: datetime) -> str:
+    return when.isoformat(timespec="seconds")
+
+
+# --- what a run raises ------------------------------------------------------------------------------
+
+def raised_by(db: sqlite3.Connection, run_id: int) -> dict[str, dict]:
+    """Per suite: what it would be an item for. A broken suite is its status; a suite with a verdict
+    is every difference from its diff.json but a failure the baseline already holds. Keys and kinds
+    only, never values - the same thing moving twice is one item."""
+    raised = {}
+    for suite in db.execute("SELECT name, status FROM suites WHERE run_id = ? ORDER BY name",
+                            (run_id,)).fetchall():
+        if suite["status"] in BROKEN:
+            kind, keys = "broken", [suite["status"]]
+        elif suite["status"] in ("pass", "fail"):
+            rows = db.execute(
+                """SELECT kind, key, params FROM differences WHERE run_id = ? AND suite = ?
+                   AND (kind != 'failing' OR newly = 1)""", (run_id, suite["name"])).fetchall()
+            kind = "differs"
+            keys = sorted({f"{r['kind']} {r['key']}"
+                           + (r["params"] if r["params"] not in (None, "{}") else "") for r in rows})
+        else:
+            continue
+        if keys:
+            text = json.dumps([suite["name"], kind, keys], separators=(",", ":"))
+            raised[suite["name"]] = {"kind": kind, "keys": keys,
+                                     "signature": hashlib.sha256(text.encode()).hexdigest()[:16]}
+    return raised
+
+
+def on_run(db: sqlite3.Connection, run_id: int) -> list[list]:
+    """Called as a run is indexed, in the same transaction. A clean CI run creates, attaches to,
+    reopens and clears items; any other run changes none. Returns [action, item id] pairs."""
+    run = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    if run["source"] != "ci" or run["dirty"]:
+        return []
+    now = _iso(_now())
+    expire_leases(db, now)
+    actions = []
+    raised = raised_by(db, run_id)
+    for suite, r in raised.items():
+        item = db.execute("SELECT * FROM items WHERE project = ? AND signature = ?",
+                          (run["project"], r["signature"])).fetchone()
+        if item is None:
+            item_id = db.execute(
+                """INSERT INTO items (project, suite, kind, signature, keys, status, created, updated)
+                   VALUES (?, ?, ?, ?, ?, 'open', ?, ?)""",
+                (run["project"], suite, r["kind"], r["signature"], json.dumps(r["keys"]), now,
+                 now)).lastrowid
+            action = "created"
+        else:
+            item_id = item["id"]
+            action = {"cleared": "reopened", "closed": "seen while closed"}.get(item["status"], "attached")
+            if action == "reopened":
+                db.execute("UPDATE items SET status = 'open' WHERE id = ?", (item_id,))
+            db.execute("UPDATE items SET updated = ? WHERE id = ?", (now, item_id))
+        db.execute("INSERT OR IGNORE INTO item_runs VALUES (?, ?, ?, ?, ?)",
+                   (item_id, run_id, run["branch"], run["machine"], now))
+        _event(db, item_id, now, action, "coordinator", run_id)
+        actions.append([action, item_id])
+    return actions + _clear(db, run, raised, now)
+
+
+def _clear(db: sqlite3.Connection, run: sqlite3.Row, raised: dict, now: str) -> list[list]:
+    """Open items seen on this run's line that it did not raise: cleared once the latest CI run on
+    every line they were seen on is without them."""
+    ran = {row["name"] for row in db.execute(
+        f"SELECT name FROM suites WHERE run_id = ? AND status IN {VERDICTS}", (run["id"],))}
+    signatures = {r["signature"] for r in raised.values()}
+    candidates = db.execute(
+        """SELECT DISTINCT i.* FROM items i JOIN item_runs ir ON ir.item_id = i.id
+           WHERE i.project = ? AND i.status = 'open' AND ir.branch IS ? AND ir.machine = ?""",
+        (run["project"], run["branch"], run["machine"])).fetchall()
+    actions = []
+    for item in candidates:
+        if item["suite"] not in ran or item["signature"] in signatures:
+            continue
+        lines = db.execute("SELECT DISTINCT branch, machine FROM item_runs WHERE item_id = ?",
+                           (item["id"],)).fetchall()
+        if not any(_latest_carries(db, item, line["branch"], line["machine"]) for line in lines):
+            db.execute("UPDATE items SET status = 'cleared', updated = ? WHERE id = ?",
+                       (now, item["id"]))
+            _event(db, item["id"], now, "cleared", "coordinator", run["id"])
+            actions.append(["cleared", item["id"]])
+    return actions
+
+
+def _latest_carries(db: sqlite3.Connection, item: sqlite3.Row, branch: str | None, machine: str) -> bool:
+    latest = db.execute(
+        f"""SELECT r.id FROM runs r JOIN suites s ON s.run_id = r.id AND s.name = ?
+            WHERE r.project = ? AND r.branch IS ? AND r.machine = ? AND r.source = 'ci'
+              AND coalesce(r.dirty, 0) = 0 AND s.status IN {VERDICTS}
+            ORDER BY r.started DESC, r.id DESC LIMIT 1""",
+        (item["suite"], item["project"], branch, machine)).fetchone()
+    return latest is not None and db.execute(
+        "SELECT 1 FROM item_runs WHERE item_id = ? AND run_id = ?",
+        (item["id"], latest["id"])).fetchone() is not None
+
+
+# --- leases and hands -------------------------------------------------------------------------------
+
+def expire_leases(db: sqlite3.Connection, now: str | None = None) -> int:
+    """Every lease past its expiry is dropped, and the item's log says so. Run before anything that
+    reads or changes leases - nothing runs in the background."""
+    now = now or _iso(_now())
+    rows = db.execute("SELECT id, lease_holder FROM items WHERE lease_expires <= ?", (now,)).fetchall()
+    for row in rows:
+        db.execute("UPDATE items SET lease_holder = NULL, lease_expires = NULL WHERE id = ?", (row["id"],))
+        _event(db, row["id"], now, "expired", row["lease_holder"])
+    return len(rows)
+
+
+def claim(db: sqlite3.Connection, item_id: int, holder: str, minutes: int = LEASE_MINUTES) -> str:
+    """Leases an open item to one holder; the lease's expiry."""
+    now = _now()
+    expire_leases(db, _iso(now))
+    item = _get(db, item_id)
+    if item["status"] != "open":
+        raise Refused(f"item #{item_id} is {item['status']} - only an open item can be claimed")
+    if item["lease_holder"]:
+        raise Refused(f"item #{item_id} is leased to {item['lease_holder']} until {item['lease_expires']}")
+    expires = _iso(now + timedelta(minutes=minutes))
+    db.execute("UPDATE items SET lease_holder = ?, lease_expires = ? WHERE id = ?",
+               (holder, expires, item_id))
+    _event(db, item_id, _iso(now), "claimed", holder, detail=f"until {expires}")
+    return expires
+
+
+def renew(db: sqlite3.Connection, item_id: int, holder: str, minutes: int = LEASE_MINUTES) -> str:
+    """The heartbeat: extends the holder's own live lease. Not logged - it would drown the log."""
+    now = _now()
+    expire_leases(db, _iso(now))
+    _held_by(db, item_id, holder)
+    expires = _iso(now + timedelta(minutes=minutes))
+    db.execute("UPDATE items SET lease_expires = ? WHERE id = ?", (expires, item_id))
+    return expires
+
+
+def release(db: sqlite3.Connection, item_id: int, holder: str, reason: str = "") -> None:
+    now = _iso(_now())
+    expire_leases(db, now)
+    _held_by(db, item_id, holder)
+    db.execute("UPDATE items SET lease_holder = NULL, lease_expires = NULL WHERE id = ?", (item_id,))
+    _event(db, item_id, now, "released", holder, detail=reason)
+
+
+def close(db: sqlite3.Connection, item_id: int, actor: str, reason: str = "") -> None:
+    """By hand. A closed item stays closed: runs that raise it again attach and are logged."""
+    now = _iso(_now())
+    if _get(db, item_id)["status"] == "closed":
+        raise Refused(f"item #{item_id} is already closed")
+    db.execute("""UPDATE items SET status = 'closed', lease_holder = NULL, lease_expires = NULL,
+                  updated = ? WHERE id = ?""", (now, item_id))
+    _event(db, item_id, now, "closed", actor, detail=reason)
+
+
+def reopen(db: sqlite3.Connection, item_id: int, actor: str) -> None:
+    now = _iso(_now())
+    if _get(db, item_id)["status"] == "open":
+        raise Refused(f"item #{item_id} is already open")
+    db.execute("UPDATE items SET status = 'open', updated = ? WHERE id = ?", (now, item_id))
+    _event(db, item_id, now, "reopened", actor)
+
+
+# --- reading ----------------------------------------------------------------------------------------
+
+def items(db: sqlite3.Connection, *, project: str | None = None,
+          statuses: tuple[str, ...] | None = ("open",), since: str | None = None) -> list[dict]:
+    where, args = ["1 = 1"], []
+    if project:
+        where.append("i.project = ?")
+        args.append(project)
+    if statuses:
+        where.append(f"i.status IN ({', '.join('?' * len(statuses))})")
+        args += statuses
+    if since:
+        where.append("i.updated >= ?")
+        args.append(since)
+    rows = db.execute(
+        f"""SELECT i.*, count(ir.run_id) AS runs, max(ir.attached) AS last_seen,
+                   json_group_array(DISTINCT coalesce(ir.branch, '-') || ' ' || ir.machine) AS lines
+            FROM items i LEFT JOIN item_runs ir ON ir.item_id = i.id
+            WHERE {' AND '.join(where)} GROUP BY i.id ORDER BY i.id""", args).fetchall()
+    now = _iso(_now())
+    return [{**_item(row, now), "runs": row["runs"], "last_seen": row["last_seen"],
+             "lines": sorted(line for line in json.loads(row["lines"]) if line)} for row in rows]
+
+
+def for_situation(db: sqlite3.Connection, project: str, since: str) -> dict:
+    return {"open": items(db, project=project),
+            "ended": items(db, project=project, statuses=("cleared", "closed"), since=since)}
+
+
+def show(db: sqlite3.Connection, item_id: int) -> dict:
+    """One item: what it is, every run it was seen in, and its log - where an agent starts (63)."""
+    item = _get(db, item_id)
+    runs = db.execute("""SELECT r.* FROM item_runs ir JOIN runs r ON r.id = ir.run_id
+                         WHERE ir.item_id = ? ORDER BY r.started, r.id""", (item_id,)).fetchall()
+    events = db.execute("""SELECT e.at, e.kind, e.actor, e.detail, r.run AS run FROM item_events e
+                           LEFT JOIN runs r ON r.id = e.run_id WHERE e.item_id = ? ORDER BY e.id""",
+                        (item_id,)).fetchall()
+    return {**_item(item, _iso(_now())),
+            "runs": [{"run": r["run"], "machine": r["machine"], "branch": r["branch"],
+                      "commit": r["short"], "source": r["source"], "ci_attempt": r["ci_attempt"],
+                      "started": r["started"], "ci_url": r["ci_url"]} for r in runs],
+            "events": [dict(e) for e in events]}
+
+
+# --- pieces -----------------------------------------------------------------------------------------
+
+def _item(row: sqlite3.Row, now: str) -> dict:
+    live = row["lease_expires"] is not None and row["lease_expires"] > now
+    return {"id": row["id"], "project": row["project"], "suite": row["suite"], "kind": row["kind"],
+            "status": row["status"], "signature": row["signature"], "keys": json.loads(row["keys"]),
+            "created": row["created"], "updated": row["updated"],
+            "lease": {"holder": row["lease_holder"], "expires": row["lease_expires"]} if live else None}
+
+
+def _get(db: sqlite3.Connection, item_id: int) -> sqlite3.Row:
+    item = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if item is None:
+        raise Refused(f"no item #{item_id}")
+    return item
+
+
+def _held_by(db: sqlite3.Connection, item_id: int, holder: str) -> None:
+    item = _get(db, item_id)
+    if item["lease_holder"] != holder:
+        held = f"leased to {item['lease_holder']}" if item["lease_holder"] else "not leased"
+        raise Refused(f"item #{item_id} is {held}, not to {holder}")
+
+
+def _event(db: sqlite3.Connection, item_id: int, at: str, kind: str, actor: str,
+           run_id: int | None = None, detail: str = "") -> None:
+    db.execute("INSERT INTO item_events (item_id, at, kind, actor, run_id, detail) VALUES (?, ?, ?, ?, ?, ?)",
+               (item_id, at, kind, actor, run_id, detail))

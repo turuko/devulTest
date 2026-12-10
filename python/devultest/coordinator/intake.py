@@ -11,7 +11,7 @@ import tarfile
 import uuid
 from pathlib import Path
 
-from . import store
+from . import store, work
 from .settings import Settings
 
 FILES = re.compile(r"^(run\.json|push\.json|diff\.json|[A-Za-z0-9_-]+\.(?:jsonl|log)|report\.(?:txt|md)|junit\.xml)$")
@@ -75,12 +75,14 @@ def receive(settings: Settings, token: str, body: bytes) -> dict:
             if final.exists():                 # left by an earlier push that failed to index
                 shutil.rmtree(final)
             incoming.rename(final)
-            store.add_run(db, final, manifest, origin, content, pushed_by)
+            
+            run_id = store.add_run(db, final, manifest, origin, content, pushed_by)
+            actions = work.on_run(db, run_id)
         except BaseException:
             shutil.rmtree(incoming, ignore_errors=True)
             shutil.rmtree(final, ignore_errors=True)
             raise
-    return {"status": "stored", "suites": len(manifest.get("suites") or {}), **answer}
+    return {"status": "stored", "suites": len(manifest.get("suites") or {}), "work": actions, **answer}
 
 
 def _unpack(body: bytes) -> dict[str, bytes]:

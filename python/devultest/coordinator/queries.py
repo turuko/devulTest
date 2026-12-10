@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import baseline
+from . import work
 
 SPAN = re.compile(r"^(\d+)([mhd])$")
 CLEAN = "coalesce(r.dirty, 0) = 0"          # a run made from uncommitted changes is no commit's evidence
@@ -77,7 +78,7 @@ def situation(db: sqlite3.Connection, project: str, since: str) -> dict:
             WHERE place = 1 ORDER BY branch, machine""", (project,)).fetchall()
     return {"project": project, "since": since, "runs_total": total, "runs_since": by_source,
             "recent": [_run(r) for r in recent], "lines": [_line(db, r) for r in latest],
-            "unstable": _unstable(db, project, since)}
+            "unstable": _unstable(db, project, since), "work": work.for_situation(db, project, since)}
 
 
 def _line(db: sqlite3.Connection, run: sqlite3.Row) -> dict:

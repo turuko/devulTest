@@ -54,6 +54,23 @@ SCHEMA = [
         newly INTEGER);
     CREATE INDEX differences_by_run ON differences (run_id);
     """,
+    """
+    CREATE TABLE items (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, suite TEXT NOT NULL, kind TEXT NOT NULL,
+        signature TEXT NOT NULL, keys TEXT NOT NULL, status TEXT NOT NULL,
+        created TEXT NOT NULL, updated TEXT NOT NULL, lease_holder TEXT, lease_expires TEXT,
+        UNIQUE (project, signature));
+    CREATE INDEX items_by_status ON items (project, status);
+    CREATE TABLE item_runs (
+        item_id INTEGER NOT NULL REFERENCES items(id), run_id INTEGER NOT NULL REFERENCES runs(id),
+        branch TEXT, machine TEXT NOT NULL, attached TEXT NOT NULL,
+        PRIMARY KEY (item_id, run_id));
+    CREATE INDEX item_runs_by_line ON item_runs (branch, machine);
+    CREATE TABLE item_events (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), at TEXT NOT NULL,
+        kind TEXT NOT NULL, actor TEXT NOT NULL, run_id INTEGER REFERENCES runs(id), detail TEXT);
+    CREATE INDEX item_events_by_item ON item_events (item_id, id);
+    """,
 ]
 
 

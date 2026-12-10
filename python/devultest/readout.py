@@ -44,6 +44,14 @@ def situation(a: dict) -> str:
         out.append(f"  {u['commit']} {u['machine']}  {u['key']} {_params(u['params'])}: "
                    f"{seen} across {u['runs']} runs")
 
+    w = a.get("work") or {"open": [], "ended": []}
+    out += ["", "work" + ("" if w["open"] else ": nothing open")]
+    if w["open"]:
+        out.append(work_items(w["open"]))
+    if w["ended"]:
+        out.append("  ended since: " + ", ".join(f"#{i['id']} {i['suite']} ({i['status']})"
+                                                 for i in w["ended"]))
+
     out += ["", "pushed since" + ("" if a["recent"] else ": nothing")]
     for r in a["recent"]:
         out.append(f"  {r['run']:<26} {r['machine']:<11} {_source(r):<6} {r['branch'] or '-':<14} "
@@ -86,6 +94,34 @@ def history(a: dict) -> str:
     for r in a["rows"]:
         out.append(_row(r) + ("ok" if r["ok"] else "FAIL" + (f"  {r['detail']}" if r["detail"] else "")))
     return "\n".join(out)
+
+
+def work_items(items: list[dict]) -> str:
+    out = []
+    for i in items:
+        lease = f"  leased to {i['lease']['holder']} until {i['lease']['expires']}" if i["lease"] else ""
+        out.append(f"  #{i['id']:<4} {i['status']:<8} {i['suite']:<10} {i['kind']:<8} "
+                   f"{i['runs']} run(s) on {', '.join(i['lines'])}{lease}")
+        out.append(f"        {_keys(i['keys'])}")
+    return "\n".join(out)
+
+
+def work_item(i: dict) -> str:
+    lease = f", leased to {i['lease']['holder']} until {i['lease']['expires']}" if i["lease"] else ""
+    out = [f"item #{i['id']} - {i['project']} {i['suite']}, {i['kind']}, {i['status']}{lease}",
+           f"  signature {i['signature']}, created {i['created']}", "  what it is:"]
+    out += [f"    {k}" for k in i["keys"]]
+    out.append("  runs:")
+    out += [f"    {r['run']:<26} {r['machine']:<11} {_source(r):<6} {r['branch'] or '-'}"
+            for r in i["runs"]]
+    out.append("  log:")
+    out += [f"    {e['at']}  {e['kind']:<17} {e['actor']}" + (f"  run {e['run']}" if e["run"] else "")
+            + (f"  {e['detail']}" if e["detail"] else "") for e in i["events"]]
+    return "\n".join(out)
+
+
+def _keys(keys: list[str], shown: int = 4) -> str:
+    return "; ".join(keys[:shown]) + (f"; +{len(keys) - shown} more" if len(keys) > shown else "")
 
 
 def show(value) -> str:
