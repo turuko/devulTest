@@ -49,6 +49,22 @@ def require_imported(root: Path) -> None:
         raise SetupError(f"{root} has never been imported - run devultest import first")
 
 
+## The editor's own report as it shuts down headless - not a problem with the project.
+IMPORT_NOISE = ("leaked at exit",)
+
+
+def import_problems(root: Path, log_text: str) -> list[str]:
+    """What makes an import incomplete: no UID cache, or an error in Godot's log - every SCRIPT ERROR
+    and ERROR line but the editor's leak report at exit. Godot exits 0 through all of them."""
+    problems = [line.strip() for line in log_text.splitlines()
+                if line.startswith(("SCRIPT ERROR", "ERROR:"))
+                and not any(noise in line for noise in IMPORT_NOISE)]
+    if not (root / ".godot" / "uid_cache.bin").is_file():
+        problems.insert(0, "no .godot/uid_cache.bin - the editor never finished its scan, "
+                           "so no uid:// path resolves")
+    return problems
+
+
 def launch(command: list[str], timeout: float, log_file: Path) -> Launched:
     started = time.monotonic()
     extra = {} if os.name == "nt" else {"start_new_session": True}

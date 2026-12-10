@@ -257,6 +257,12 @@ def _import(args) -> int:
     if done.timed_out or done.exit_code != 0:
         raise SetupError(f"the import failed (exit {done.exit_code}"
                          f"{', timed out' if done.timed_out else ''}) - see {log}")
+    problems = launch.import_problems(project.root,
+                                      log.read_text(encoding="utf-8", errors="replace"))
+    if problems:
+        shown = "".join(f"\n    {p}" for p in problems[:8])
+        more = f"\n    … and {len(problems) - 8} more" if len(problems) > 8 else ""
+        raise SetupError(f"the import is incomplete - see {log}{shown}{more}")
     print(f"imported {project.name} in {report.duration(done.duration)}")
     return EXIT_CLEAN
 
