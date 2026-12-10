@@ -7,7 +7,7 @@ from pathlib import Path
 
 import os
 
-from . import __version__, baseline, config, diff, launch, listing, report, run, sync
+from . import __version__, baseline, config, diff, launch, listing, push, report, run, sync
 from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, Refused, SetupError
 
 
@@ -86,6 +86,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path,
                    help="the coordinator's config (default /etc/devultest/coordinator.toml)")
     p.set_defaults(handler=_serve)
+
+    p = commands.add_parser("push", help="send a run to the coordinator")
+    p.add_argument("run", nargs="?", help="a run id (default: the latest)")
+    p.add_argument("--from", dest="from_folder", type=Path, help="a run folder from elsewhere")
+    p.add_argument("--to", help=f"the coordinator's URL (default: ${push.URL_ENV})")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_push)
+
+    p = commands.add_parser("fleet", help="administer the coordinator, on its own machine")
+    p.add_argument("--config", type=Path,
+                   help="the coordinator's config (default /etc/devultest/coordinator.toml)")
+    fleet = p.add_subparsers(dest="fleet_command", required=True, metavar="command")
+    q = fleet.add_parser("token-add", help="make a token - shown once")
+    q.add_argument("name")
+    q.add_argument("--scope", action="append", required=True, choices=["push"])
+    fleet.add_parser("tokens", help="list the tokens")
+    q = fleet.add_parser("token-revoke", help="revoke a token")
+    q.add_argument("name")
+    q = fleet.add_parser("runs", help="the latest runs in")
+    q.add_argument("--limit", type=int, default=20)
+    p.set_defaults(handler=_fleet)
 
     args = parser.parse_args(argv)
     try:
@@ -220,6 +241,22 @@ def _serve(args) -> int:
                          f"({e.name} is not installed)") from e
     server.serve(settings.load(args.config or settings.DEFAULT_PATH))
     return EXIT_CLEAN
+
+
+def _push(args) -> int:
+    if args.from_folder is not None:
+        _, folder, _ = run.read_run_folder(args.from_folder)
+    else:
+        project = config.load_project(config.find_project(args.project))
+        _, folder, _ = run.find_run(project, args.run)
+    result = push.push(folder, args.to)
+    print(f"{result['status']}: run {result['run']} of {result['project']} on {result['machine']}")
+    return EXIT_CLEAN
+
+
+def _fleet(args) -> int:
+    from .coordinator import admin, settings
+    return admin.main(args, settings.load(args.config or settings.DEFAULT_PATH))
 
 
 def _check(args) -> int:

@@ -3,11 +3,15 @@ from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .. import __version__
+from . import intake, store
 from .settings import Settings
+
+MAX_PUSH = 32 * 1024 * 1024
 
 INSTRUCTIONS = ("devulTest's coordinator: a project's test runs, their baselines and diffs, the "
                 "work they raise, and the fleet's shared context.")
@@ -20,8 +24,31 @@ def build(settings: Settings) -> MCPServer:
     # later route checks its own token.
     @server.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "version": __version__,
-                             "database": str(settings.database)})
+        def count() -> int:
+            with store.connect(settings.database) as db:
+                return db.execute("SELECT count(*) FROM runs").fetchone()[0]
+        try:
+            runs = await run_in_threadpool(count)
+        except Exception as e:
+            return JSONResponse({"status": "database unavailable", "error": str(e),
+                                 "version": __version__}, status_code=503)
+        return JSONResponse({"status": "ok", "version": __version__, "runs": runs})
+
+    @server.custom_route("/ingest", methods=["POST"])
+    async def ingest(request: Request) -> JSONResponse:
+        auth = request.headers.get("authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        body = await request.body()
+        if len(body) > MAX_PUSH:
+            return JSONResponse({"error": "the push is larger than 32 MB"}, status_code=413)
+        try:
+            return JSONResponse(await run_in_threadpool(intake.receive, settings, token, body))
+        except intake.Denied as e:
+            return JSONResponse({"error": str(e)}, status_code=401)
+        except intake.Conflict as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        except intake.Invalid as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     return server
 

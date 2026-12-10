@@ -206,7 +206,7 @@ def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: 
     (folder / "report.txt").write_text(report.text(manifest, diffs), encoding="utf-8")
     (folder / "report.md").write_text(report.markdown(manifest, diffs), encoding="utf-8")
     (folder / "junit.xml").write_text(report.junit(manifest, folder), encoding="utf-8")
-    (project.results / "latest").write_text(run_id + "\n", encoding="utf-8")
+    (project.results / "latest").write_text(run_id + "\n", encoding="utf-8", newline="\n")
 
     print("\n".join(report.diff_block(diffs, limit=10)))
     print(f"run {run_id}: {report.WORDS[code]} ({len(suites)} suites, "

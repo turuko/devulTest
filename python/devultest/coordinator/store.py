@@ -1,0 +1,177 @@
+"""The coordinator's database: one SQLite file. Runs, their suites and every record in them, and
+the tokens that may reach it. A connection per call - SQLite connections stay on their thread."""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .. import baseline, records
+
+# Each entry takes the database from version i to i + 1; PRAGMA user_version says where it is.
+SCHEMA = [
+    """
+    CREATE TABLE tokens (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, hash TEXT NOT NULL UNIQUE,
+        scopes TEXT NOT NULL, created TEXT NOT NULL, revoked TEXT);
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, machine TEXT NOT NULL, run TEXT NOT NULL,
+        platform TEXT, commit_sha TEXT, short TEXT, branch TEXT, dirty INTEGER, runner TEXT,
+        godot TEXT, godot_hash TEXT, started TEXT, ended TEXT, exit INTEGER, strict INTEGER,
+        source TEXT NOT NULL, ci_url TEXT, ci_event TEXT, ci_ref TEXT,
+        pushed TEXT NOT NULL, pushed_by TEXT NOT NULL, content_hash TEXT NOT NULL, folder TEXT NOT NULL,
+        UNIQUE (project, machine, run));
+    CREATE TABLE suites (
+        run_id INTEGER NOT NULL REFERENCES runs(id), name TEXT NOT NULL, status TEXT, exit INTEGER,
+        duration_s REAL, checks INTEGER, failed INTEGER, errors INTEGER, warnings INTEGER,
+        against TEXT, changes INTEGER, newly_failing INTEGER, moved INTEGER,
+        PRIMARY KEY (run_id, name));
+    CREATE TABLE checks (
+        run_id INTEGER NOT NULL REFERENCES runs(id), suite TEXT NOT NULL, key TEXT NOT NULL,
+        label TEXT, ok INTEGER NOT NULL, grp TEXT, place INTEGER, detail TEXT);
+    CREATE INDEX checks_by_key ON checks (key, run_id);
+    CREATE TABLE measures (
+        run_id INTEGER NOT NULL REFERENCES runs(id), suite TEXT NOT NULL, key TEXT NOT NULL,
+        identity TEXT NOT NULL, params TEXT NOT NULL, value TEXT NOT NULL, value_num REAL,
+        unit TEXT, volatile INTEGER NOT NULL);
+    CREATE INDEX measures_by_identity ON measures (identity, run_id);
+    CREATE TABLE events (
+        run_id INTEGER NOT NULL REFERENCES runs(id), suite TEXT NOT NULL, type TEXT NOT NULL,
+        message TEXT, source TEXT, expected INTEGER, grp TEXT);
+    """,
+]
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def connect(path: Path) -> Iterator[sqlite3.Connection]:
+    """A connection, the schema brought up to date, committed on success, rolled back otherwise."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("PRAGMA foreign_keys = ON")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        for step in range(version, len(SCHEMA)):
+            db.executescript(SCHEMA[step])
+            db.execute(f"PRAGMA user_version = {step + 1}")
+        yield db
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+# --- tokens ---------------------------------------------------------------------------------------
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def add_token(db: sqlite3.Connection, name: str, scopes: list[str]) -> str:
+    """A new token, returned once; only its hash is kept."""
+    token = "dvt_" + secrets.token_urlsafe(32)
+    db.execute("INSERT INTO tokens (name, hash, scopes, created) VALUES (?, ?, ?, ?)",
+               (name, _hash(token), " ".join(sorted(set(scopes))), now()))
+    return token
+
+
+def check_token(db: sqlite3.Connection, token: str, scope: str) -> str | None:
+    """The token's name, when it is live and has the scope; otherwise None."""
+    row = db.execute("SELECT name, scopes FROM tokens WHERE hash = ? AND revoked IS NULL",
+                     (_hash(token),)).fetchone()
+    return row["name"] if row is not None and scope in row["scopes"].split() else None
+
+
+def tokens(db: sqlite3.Connection) -> list[sqlite3.Row]:
+    return db.execute("SELECT name, scopes, created, revoked FROM tokens ORDER BY id").fetchall()
+
+
+def revoke_token(db: sqlite3.Connection, name: str) -> bool:
+    return db.execute("UPDATE tokens SET revoked = ? WHERE name = ? AND revoked IS NULL",
+                      (now(), name)).rowcount > 0
+
+
+# --- runs -----------------------------------------------------------------------------------------
+
+def find_run(db: sqlite3.Connection, project: str, machine: str, run: str) -> sqlite3.Row | None:
+    return db.execute("SELECT id, content_hash FROM runs WHERE project = ? AND machine = ? AND run = ?",
+                      (project, machine, run)).fetchone()
+
+
+def add_run(db: sqlite3.Connection, folder: Path, manifest: dict, origin: dict, content_hash: str,
+            pushed_by: str) -> int:
+    """A run, its suites, and every check, measurement and event in its results files."""
+    git, godot = manifest.get("git") or {}, manifest.get("godot") or {}
+    cursor = db.execute(
+        """INSERT INTO runs (project, machine, run, platform, commit_sha, short, branch, dirty,
+               runner, godot, godot_hash, started, ended, exit, strict, source, ci_url, ci_event,
+               ci_ref, pushed, pushed_by, content_hash, folder)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (manifest["project"], manifest["machine"], manifest["run"], manifest.get("platform"),
+         git.get("commit"), git.get("short"), git.get("branch"), _flag(git.get("dirty")),
+         manifest.get("runner"), godot.get("version"), godot.get("hash"), manifest.get("started"),
+         manifest.get("ended"), manifest.get("exit"), _flag(manifest.get("strict")),
+         origin.get("source", "local"), origin.get("ci_url"), origin.get("ci_event"),
+         origin.get("ci_ref"), now(), pushed_by, content_hash, str(folder)))
+    run_id = cursor.lastrowid
+    diffs = manifest.get("diff") or {}
+    for name, entry in (manifest.get("suites") or {}).items():
+        d = diffs.get(name) or {}
+        db.execute("INSERT INTO suites VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (run_id, name, entry.get("status"), entry.get("exit"), entry.get("duration_s"),
+                    entry.get("checks"), len(entry.get("failed") or []), entry.get("errors"),
+                    entry.get("warnings"), d.get("against"), d.get("changes"),
+                    d.get("newly_failing"), d.get("moved")))
+        results = records.read(folder / f"{name}.jsonl")
+        if results is not None:
+            _add_records(db, run_id, name, results)
+    return run_id
+
+
+def _add_records(db: sqlite3.Connection, run_id: int, suite: str, results: records.ResultsFile) -> None:
+    places: dict[str, int] = {}
+    checks = []
+    for r in results.checks:
+        group = r.get("group", "")
+        place = places.get(group, 0)          # the same place a baseline gives it
+        places[group] = place + 1
+        checks.append((run_id, suite, r.get("key", ""), r.get("label", ""), int(bool(r.get("ok"))),
+                       group, place, r.get("detail") or ""))
+    db.executemany("INSERT INTO checks VALUES (?, ?, ?, ?, ?, ?, ?, ?)", checks)
+
+    measures = []
+    for r in results.of_kind("measure"):
+        key, params, value = r.get("key", ""), r.get("params") or {}, r.get("value")
+        number = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        measures.append((run_id, suite, key, baseline.identity(key, params),
+                         json.dumps(params, sort_keys=True), json.dumps(value), number,
+                         r.get("unit", ""), int(bool(r.get("volatile")))))
+    db.executemany("INSERT INTO measures VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", measures)
+
+    events = [(run_id, suite, r.get("type", ""), r.get("message", ""), r.get("source", ""),
+               int(bool((r.get("data") or {}).get("expected"))), r.get("group", ""))
+              for r in results.of_kind("event")]
+    db.executemany("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)", events)
+
+
+def recent_runs(db: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
+    return db.execute(
+        """SELECT r.*, (SELECT group_concat(s.name || ':' || s.status, ' ') FROM suites s
+                        WHERE s.run_id = r.id) AS suite_list
+           FROM runs r ORDER BY r.id DESC LIMIT ?""", (limit,)).fetchall()
+
+
+def _flag(value: object) -> int | None:
+    return None if value is None else int(bool(value))
