@@ -9,7 +9,6 @@ import io
 import json
 import re
 import sqlite3
-import time
 import tomllib
 from pathlib import Path
 
@@ -19,12 +18,10 @@ from .. import __version__
 from ..errors import Refused
 from . import runs
 from .settings import Settings
+from collections.abc import Callable
 
 FRONT = re.compile(r"^---\n(.*?)\n---\n", re.S)
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
-FETCH_EVERY = 60.0                   # seconds - a skill read never fetches more often than this
-_fetched: dict[str, float] = {}
-
 
 def _root() -> Path:
     return Path(__file__).resolve().parent.parent / "agents"
@@ -68,7 +65,8 @@ def render(skill: dict, item: int | None = None) -> str:
     return "\n\n".join(parts)
 
 
-def problems(db: sqlite3.Connection, project: str, skill: dict, result: object) -> list[str]:
+def problems(db: sqlite3.Connection, project: str, skill: dict, result: object,
+             commit_exists: Callable[[str], bool] | None = None) -> list[str]:
     """Why a result cannot be taken: where it breaks the skill's schema, then anything it points
     at that the coordinator does not hold. Empty when it can be taken."""
     validator = jsonschema.Draft202012Validator(skill["result_schema"])
@@ -90,6 +88,8 @@ def problems(db: sqlite3.Connection, project: str, skill: dict, result: object) 
             found.append(f"/evidence/{i}/ref: no run '{e['ref']}' - {e['kind']} evidence names a run id")
         if e["kind"] in ("check", "measure") and not key_exists(e["ref"]):
             found.append(f"/evidence/{i}/ref: no {e['kind']} key '{e['ref']}'")
+        if e["kind"] == "commit" and (commit_exists is None or not commit_exists(e["ref"])):
+            found.append(f"/evidence/{i}/ref: no commit '{e['ref']}' in the project's repository")
     first = result.get("first_bad")
     if isinstance(first, dict):
         row = db.execute("SELECT commit_sha FROM runs WHERE project = ? AND run = ?", (project, first["run"])).fetchone()
@@ -125,9 +125,7 @@ def _project_half(settings: Settings, project: str, name: str) -> tuple[str, str
     log = io.StringIO()
     with runs.GIT_LOCK:
         root = runs.ensure_checkout(settings, p, log)
-        if time.monotonic() - _fetched.get(project, float("-inf")) > FETCH_EVERY:
-            runs._git(p, ["fetch", "--prune", "--tags", "--force", "origin"], root, log)
-            _fetched[project] = time.monotonic()
+        runs.fetch_if_stale(p, root, log)
         commit = runs._git(p, ["rev-parse", "--verify", "--quiet", "origin/HEAD^{commit}"], root, log, check=False)
         if not commit:
             return "", "", ""

@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import traceback
+import io
 from pathlib import Path
 
 from .. import __version__, config, push, remote
@@ -28,7 +29,10 @@ IMPORT_TIMEOUT = 900
 RUN_TIMEOUT = 3600
 RUNNER = [sys.executable, "-m", "devultest.cli"]       # this coordinator's own runner
 WAKE = threading.Event()
+FETCH_EVERY = 60.0               # seconds - reads of the checkout never fetch more often than this
+_fetched: dict[str, float] = {}
 GIT_LOCK = threading.Lock()      # one git command at a time in a checkout: runs and skill reads share it
+
 
 # --- asking ----------------------------------------------------------------------------------------
 
@@ -193,6 +197,66 @@ def ensure_checkout(settings: Settings, project, log) -> Path:
         root.parent.mkdir(parents=True, exist_ok=True)
         _git(project, ["clone", "--no-checkout", project.repository, str(root)], root.parent, log)
     return root
+
+
+def fetch_if_stale(project, root: Path, log) -> None:
+    """Fetches unless the last fetch was under a minute ago. Hold GIT_LOCK."""
+    if time.monotonic() - _fetched.get(project.name, float("-inf")) > FETCH_EVERY:
+        _git(project, ["fetch", "--prune", "--tags", "--force", "origin"], root, log)
+        _fetched[project.name] = time.monotonic()
+
+
+def _resolve(project, root: Path, ref: str, log) -> str:
+    if not REF.match(ref) or ".." in ref:
+        raise Refused(f"'{ref}' is not a branch, tag or commit")
+    for candidate in (f"refs/remotes/origin/{ref}", f"refs/tags/{ref}", ref):
+        sha = _git(project, ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], root, log, check=False)
+        if sha:
+            return sha
+    raise Refused(f"'{ref}' is not a branch, tag or commit of {project.repository}")
+
+
+def commit(settings: Settings, project_name: str, ref: str, path: str | None = None,
+           max_lines: int = 400) -> dict:
+    """A commit as the coordinator's checkout has it: message, parents, author date, and the files
+    it changed with lines added and removed - with `path`, that file's diff in it."""
+    project = settings.projects.get(project_name)
+    if project is None:
+        raise Refused(f"this coordinator has no checkout of '{project_name}'")
+    if path is not None and (not path or path.startswith(("-", "/")) or ".." in path.split("/")):
+        raise Refused(f"'{path}' is not a path inside the project")
+    log = io.StringIO()
+    with GIT_LOCK:
+        root = ensure_checkout(settings, project, log)
+        fetch_if_stale(project, root, log)
+        sha = _resolve(project, root, ref, log)
+        head = _git(project, ["show", "-s", "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b", sha], root, log)
+        numstat = _git(project, ["show", "--numstat", "--format=", sha], root, log)
+        patch = _git(project, ["show", "--format=", sha, "--", path], root, log) if path else None
+    fields = head.split("\x00") + [""] * 6
+    files = []
+    for line in numstat.splitlines():
+        added, removed, name = line.split("\t", 2)
+        files.append({"path": name, "added": None if added == "-" else int(added),
+                      "removed": None if removed == "-" else int(removed)})
+    out = {"commit": fields[0], "short": fields[0][:7], "parents": fields[1].split(), "author": fields[2],
+           "date": fields[3], "subject": fields[4], "body": fields[5].strip(), "files": files[:300],
+           "files_total": len(files)}
+    if path:
+        lines = patch.splitlines()
+        out.update(path=path, patch=lines[:max_lines], patch_lines=len(lines))
+    return out
+
+
+def commit_exists(settings: Settings, project_name: str, ref: str) -> bool:
+    project = settings.projects.get(project_name)
+    if project is None or not REF.match(ref):
+        return False
+    log = io.StringIO()
+    with GIT_LOCK:
+        root = ensure_checkout(settings, project, log)
+        fetch_if_stale(project, root, log)
+        return bool(_git(project, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], root, log, check=False))
 
 
 def _git(project, args: list[str], cwd: Path, log, check: bool = True) -> str:

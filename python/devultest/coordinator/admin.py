@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import runs, store, work
+from . import lessons, runs, store, work
 from .settings import Settings
 
 
@@ -35,6 +35,16 @@ def main(args, settings: Settings) -> int:
                           f"{row['branch'] or '-':<14} exit {row['exit']}   {row['suite_list'] or ''}")
             case "work":
                 _work(db, args)
+            case "lessons":
+                if args.file:
+                    print(f"filed {lessons.file_pending(settings)} pending lesson(s)")
+                if args.refresh:
+                    print(f"{lessons.refresh(settings)} lesson(s) changed on GitHub")
+                for row in lessons.recent(db, args.all):
+                    where = row["target"] + (f"/{row['skill']}" if row["skill"] else "")
+                    print(f"  {row['id']:<4} {row['status']:<9} {where:<14} {row['half']:<8} by {row['author']:<14} "
+                          f"{row['url'] or row['last_error'] or ''}")
+                    print(f"       {row['text'].strip().splitlines()[0][:100]}")
             case "queue":
                 for row in runs.recent(db, args.limit):
                     what = row["run"] or row["reason"] or ""

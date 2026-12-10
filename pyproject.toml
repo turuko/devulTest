@@ -13,7 +13,7 @@ dynamic = ["version"]
 devultest = "devultest.cli:main"
 
 [project.optional-dependencies]
-coordinator = ["mcp>=2.3,<3", "uvicorn>=0.31", "jsonschema>=4.20"]
+coordinator = ["mcp>=2.3,<3", "uvicorn>=0.31", "jsonschema>=4.20", "pyjwt[crypto]>=2.10"]
 
 [tool.setuptools.dynamic]
 version = { attr = "devultest.__version__" }

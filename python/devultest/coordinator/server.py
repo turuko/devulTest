@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 from pydantic import AnyHttpUrl
 
 from .. import __version__
-from . import intake, queries, runs, store, tools
+from . import intake, lessons, queries, runs, store, tools
 from .settings import Settings
 
 MAX_PUSH = 32 * 1024 * 1024
@@ -138,6 +138,8 @@ def serve(settings: Settings) -> None:
     import uvicorn
     
     runs.Worker(settings).start()
+    if settings.github is not None:
+        lessons.Filer(settings).start()
     app = build(settings).streamable_http_app(host=settings.host,
                                               transport_security=transport_security(settings))
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")

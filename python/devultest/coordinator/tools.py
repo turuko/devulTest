@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.concurrency import run_in_threadpool
 
 from ..errors import Refused
-from . import notes, queries, runs, skills, store, work
+from . import lessons, notes, queries, runs, skills, store, work
 from .settings import Settings
 
 Params = dict[str, str | int | float | bool]
@@ -153,11 +153,38 @@ def register(server: MCPServer, settings: Settings) -> None:
             if row is None:
                 raise Refused(f"no item #{item}")
             loaded = skills.load(settings, row["project"], skill)
-            found = skills.problems(db, row["project"], loaded, result)
+            found = skills.problems(db, row["project"], loaded, result,
+                                    lambda ref: runs.commit_exists(settings, row["project"], ref))
             if found:
                 raise Refused("the result does not fit - " + "; ".join(found))
             return work.submit(db, item, me, skill, loaded["version"], result, model, harness)
         return await call("work", ask)
+
+    @server.tool()
+    async def get_commit(ref: str, path: str | None = None, project: str | None = None) -> Answer:
+        """A commit of the project as the coordinator's checkout of GitHub has it: its message,
+        parents and author date, and every file it changed with lines added and removed. With
+        `path`, that file's diff in the commit (at most 400 lines). Use it to say what a first
+        bad commit changed - and cite it as evidence of kind commit."""
+        return await call("read", lambda db, me: runs.commit(settings, which(db, project), ref, path))
+
+    @server.tool()
+    async def propose_lesson(text: str, target: str, half: str, skill: str | None = None,
+                             item: int | None = None, run: str | None = None, machine: str | None = None,
+                             model: str | None = None, harness: str | None = None,
+                             project: str | None = None) -> Answer:
+        """Propose a change to the agents' guide or a skill - something you learned that the next
+        agent should know. `target`: guide, or skill (then name it in `skill`). `half`: generic
+        (true of devulTest for any project) or project (true of this project only). It is filed
+        as a GitHub issue for the developer to accept or reject; it changes nothing by itself.
+        Say what to change and why, and name the item or run that showed it. A few a day at most."""
+        def ask(db: sqlite3.Connection, me: str) -> dict:
+            name = which(db, project)
+            run_id = queries.find_run(db, name, run, machine)["id"] if run is not None else None
+            return {"lesson": lessons.propose(db, settings, name, me, text, target, half, skill, item,
+                                              run_id, model, harness)}
+        proposed = await call("note", ask)
+        return await run_in_threadpool(lessons.file, settings, proposed["lesson"])
 
     for skill_name in skills.names():
         def prompt_for(name: str) -> None:

@@ -89,6 +89,15 @@ SCHEMA = [
         result TEXT NOT NULL, created TEXT NOT NULL);
     CREATE INDEX results_by_item ON results (item_id, id);
     """,
+    """
+    CREATE TABLE lessons (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, target TEXT NOT NULL, half TEXT NOT NULL,
+        skill TEXT, text TEXT NOT NULL, author TEXT NOT NULL, model TEXT, harness TEXT,
+        item_id INTEGER, run_id INTEGER, status TEXT NOT NULL, created TEXT NOT NULL,
+        attempts INTEGER NOT NULL, last_error TEXT, repo TEXT, issue INTEGER, url TEXT,
+        filed TEXT, closed TEXT);
+    CREATE INDEX lessons_by_author ON lessons (author, created);
+    """,
 ]
 
 

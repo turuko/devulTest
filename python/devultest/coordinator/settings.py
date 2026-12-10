@@ -24,6 +24,14 @@ class ProjectSettings:
 
 
 @dataclass(frozen=True)
+class GitHubSettings:
+    app_id: int
+    private_key: Path             # the app's private key, readable only by the service
+    devultest_repository: str     # owner/name - where lessons for devulTest's generic half go
+    api_url: str = "https://api.github.com"
+
+
+@dataclass(frozen=True)
 class Settings:
     path: Path
     host: str
@@ -31,7 +39,8 @@ class Settings:
     names: tuple[str, ...]        # the names clients use to reach it, e.g. vps.tailnet.ts.net
     database: Path
     projects: dict[str, ProjectSettings] = field(default_factory=dict)
-
+    github: GitHubSettings | None = None
+    
     @property
     def url(self) -> str:
         """Where clients reach it: the first name, through tailscale serve; else where it listens."""
@@ -62,5 +71,14 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
         projects[name] = ProjectSettings(name, t.string("repository"), Path(t.string("deploy_key")))
         t.done()
 
+    github = None
+    if "github" in top.data:
+        g = _Table(top.table("github"), "[github]")
+        github = GitHubSettings(g.whole("app_id"), Path(g.string("private_key")),
+                                g.string("devultest_repository"), g.string("api_url", "https://api.github.com"))
+        g.done()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github.devultest_repository):
+            raise SetupError(f"{path}: [github] devultest_repository '{github.devultest_repository}' is not owner/name")
+
     top.done()
-    return Settings(path, host, port, names, database, projects)
+    return Settings(path, host, port, names, database, projects, github)
