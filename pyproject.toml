@@ -13,10 +13,13 @@ dynamic = ["version"]
 devultest = "devultest.cli:main"
 
 [project.optional-dependencies]
-coordinator = ["mcp>=2.3,<3", "uvicorn>=0.31"]
+coordinator = ["mcp>=2.3,<3", "uvicorn>=0.31", "jsonschema>=4.20"]
 
 [tool.setuptools.dynamic]
 version = { attr = "devultest.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["python"]
+
+[tool.setuptools.package-data]
+devultest = ["agents/**/*"]

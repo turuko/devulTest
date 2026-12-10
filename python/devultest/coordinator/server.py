@@ -12,6 +12,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from pydantic import AnyHttpUrl
+
 from .. import __version__
 from . import intake, queries, runs, store, tools
 from .settings import Settings
@@ -52,8 +54,9 @@ class Tokens:
 def build(settings: Settings) -> MCPServer:
     server = MCPServer(name="devultest", version=__version__, instructions=INSTRUCTIONS,
                        token_verifier=Tokens(settings),
-                       auth=AuthSettings(issuer_url=settings.url, resource_server_url=f"{settings.url}/mcp",
-                                         validate_token_resource=False))     # tokens are this server's own
+                       auth=AuthSettings(issuer_url=AnyHttpUrl(settings.url),
+                                         resource_server_url=AnyHttpUrl(f"{settings.url}/mcp"),
+                                         validate_token_resource=False))     # tokens are this server's own)     # tokens are this server's own
     tools.register(server, settings)
 
     async def answer(request: Request, ask: Callable) -> JSONResponse:

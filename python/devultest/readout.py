@@ -122,6 +122,15 @@ def work_item(i: dict) -> str:
     out.append("  log:")
     out += [f"    {e['at']}  {e['kind']:<17} {e['actor']}" + (f"  run {e['run']}" if e["run"] else "")
             + (f"  {e['detail']}" if e["detail"] else "") for e in i["events"]]
+    
+    for r in i.get("results", []):
+        body = r["result_body"]
+        out.append(f"  result #{r['result']} - {r['skill']} {r['skill_version']} by {r['author']}"
+                   f" ({r['model'] or 'model not given'}, {r['harness'] or 'harness not given'}), {r['created']}")
+        for key in ("classification", "confidence", "recommendation", "summary"):
+            if key in body:
+                out.append(f"    {key}: {body[key]}")
+    
     return "\n".join(out)
 
 

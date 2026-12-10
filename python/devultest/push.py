@@ -18,7 +18,7 @@ FILES = re.compile(r"^(run\.json|diff\.json|[A-Za-z0-9_-]+\.(?:jsonl|log)|report
 
 def origin() -> dict:
     """Where the run comes from: this machine, or a GitHub Actions run with its link and attempt."""
-    meta = {"source": "local", "runner": __version__, "host": socket.gethostname()}
+    meta: dict[str, object] = {"source": "local", "runner": __version__, "host": socket.gethostname()}
     if os.environ.get("GITHUB_ACTIONS") == "true":
         server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
         repo, run_id = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GITHUB_RUN_ID", "")

@@ -12,7 +12,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.concurrency import run_in_threadpool
 
 from ..errors import Refused
-from . import notes, queries, runs, store, work
+from . import notes, queries, runs, skills, store, work
 from .settings import Settings
 
 Params = dict[str, str | int | float | bool]
@@ -98,7 +98,7 @@ def register(server: MCPServer, settings: Settings) -> None:
             if item is not None:
                 return work.show(db, item)
             return {"items": work.items(db, project=which(db, project),
-                                        statuses=None if include_ended else ("open",))}
+                                        statuses=None if include_ended else work.LIVE)}
         return await call("read", ask)
 
     @server.tool()
@@ -134,6 +134,47 @@ def register(server: MCPServer, settings: Settings) -> None:
             work.release(db, item, me, reason)
             return {"item": item, "released": True}
         return await call("work", ask)
+
+    @server.tool()
+    async def get_skill(name: str, project: str | None = None) -> Answer:
+        """A skill: its procedure, the tools it uses, this project's notes on it, the background
+        guide, and the JSON schema its result must match. Read it before you start the work."""
+        return await call("read", lambda db, me: skills.load(settings, which(db, project), name))
+
+    @server.tool()
+    async def submit_result(item: int, skill: str, result: dict[str, Any], model: str | None = None,
+                            harness: str | None = None) -> Answer:
+        """Your result for a work item you hold the lease on, matching the skill's schema. Name
+        the model and harness you are. A result that does not fit is rejected with every reason -
+        correct it and submit again. An accepted triage moves the item to 'triaged' and ends
+        your lease."""
+        def ask(db: sqlite3.Connection, me: str) -> dict:
+            row = db.execute("SELECT project FROM items WHERE id = ?", (item,)).fetchone()
+            if row is None:
+                raise Refused(f"no item #{item}")
+            loaded = skills.load(settings, row["project"], skill)
+            found = skills.problems(db, row["project"], loaded, result)
+            if found:
+                raise Refused("the result does not fit - " + "; ".join(found))
+            return work.submit(db, item, me, skill, loaded["version"], result, model, harness)
+        return await call("work", ask)
+
+    for skill_name in skills.names():
+        def prompt_for(name: str) -> None:
+            @server.prompt(name=name, description=f"Start the {name} skill - its procedure, this project's "
+                                                  "notes and the result it must give. Name a work item to "
+                                                  "start on it.")
+            async def prompt(item: str = "") -> str:
+                number = int(item) if item.strip().isdigit() else None
+                return (await call("read", lambda db, me: {"text": skills.render(
+                    skills.load(settings, which(db, None), name), number)}))["text"]
+        prompt_for(skill_name)
+
+    @server.resource("devultest://skills/{name}", mime_type="text/markdown",
+                     description="A skill, whole, as text.")
+    async def skill_text(name: str) -> str:
+        return (await call("read", lambda db, me: {"text": skills.render(
+            skills.load(settings, which(db, None), name))}))["text"]
 
     @server.tool()
     async def start_run(ref: str, suites: list[str] | None = None, params: list[str] | None = None,

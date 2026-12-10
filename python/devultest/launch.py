@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from collections.abc import Sequence
+from .config import Project, Suite
 from .config import Suite
 from .errors import SetupError
 
@@ -25,7 +27,7 @@ ENTRY = "res://addons/devultest/devul_entry.tscn"
 
 
 def command_for(godot: Path, project: Project, suite: Suite, results_file: Path,
-                params: list[str] = ()) -> list[str]:
+                params: Sequence[str] = ()) -> list[str]:
     command = [str(godot), "--headless", *project.engine_args, "--path", str(project.root),
                ENTRY, "--", "--devul-suite", suite.path, "--devul-results", str(results_file)]
     if suite.fixture:

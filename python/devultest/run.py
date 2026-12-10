@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Sequence
 
 from . import __version__, baseline, diff, judge, launch, records, report, sync
 from .config import MachineFile, Project, Suite
@@ -153,7 +154,7 @@ def _unrun(problem: str) -> dict:
     
     
 def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: dict,
-            strict: bool, params: list[str] = ()) -> int:
+            strict: bool, params: Sequence[str] = ()) -> int:
     if not machine.godot.is_file():
         raise SetupError(f"no Godot at {machine.godot} (from {machine.path})")
     launch.require_imported(project.root)

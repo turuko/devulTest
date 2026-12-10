@@ -101,7 +101,10 @@ def _unpack(body: bytes) -> dict[str, bytes]:
                 total += member.size
                 if total > MAX_UNPACKED:
                     raise Invalid("the push unpacks to more than 256 MB")
-                files[member.name] = tar.extractfile(member).read()
+                data = tar.extractfile(member)
+                if data is None:
+                    raise Invalid(f"'{member.name}' cannot be read")
+                files[member.name] = data.read()
     except (tarfile.TarError, EOFError, OSError) as e:
         raise Invalid(f"the push is not a gzipped tar: {e}") from e
     return files

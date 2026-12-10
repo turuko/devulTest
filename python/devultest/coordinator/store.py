@@ -82,11 +82,25 @@ SCHEMA = [
         started TEXT, ended TEXT, commit_sha TEXT, run TEXT, exit INTEGER, reason TEXT);
     CREATE INDEX requests_by_status ON requests (status, id);
     """,
+    """
+    CREATE TABLE results (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), skill TEXT NOT NULL,
+        skill_version TEXT NOT NULL, author TEXT NOT NULL, model TEXT, harness TEXT,
+        result TEXT NOT NULL, created TEXT NOT NULL);
+    CREATE INDEX results_by_item ON results (item_id, id);
+    """,
 ]
 
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def inserted(cursor: sqlite3.Cursor) -> int:
+    """The id of the row an INSERT just made - never None after one; typed so."""
+    if cursor.lastrowid is None:
+        raise RuntimeError("an INSERT made no row")
+    return cursor.lastrowid
 
 
 @contextmanager
@@ -173,7 +187,7 @@ def add_run(db: sqlite3.Connection, folder: Path, manifest: dict, origin: dict, 
          origin.get("source", "local"), origin.get("ci_url"), origin.get("ci_event"),
          origin.get("ci_ref"), now(), pushed_by, content_hash, str(folder),
          attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None))
-    run_id = cursor.lastrowid
+    run_id = inserted(cursor)
     diffs = manifest.get("diff") or {}
     for name, entry in (manifest.get("suites") or {}).items():
         d = diffs.get(name) or {}

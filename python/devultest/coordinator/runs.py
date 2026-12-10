@@ -28,7 +28,7 @@ IMPORT_TIMEOUT = 900
 RUN_TIMEOUT = 3600
 RUNNER = [sys.executable, "-m", "devultest.cli"]       # this coordinator's own runner
 WAKE = threading.Event()
-
+GIT_LOCK = threading.Lock()      # one git command at a time in a checkout: runs and skill reads share it
 
 # --- asking ----------------------------------------------------------------------------------------
 
@@ -134,24 +134,23 @@ class Worker(threading.Thread):
         project = self.settings.projects.get(job["project"])
         if project is None:
             raise Refused(f"this coordinator no longer runs '{job['project']}'")
-        root = self.settings.database.parent / "checkouts" / job["project"]
-        if not (root / ".git").is_dir():
-            root.parent.mkdir(parents=True, exist_ok=True)
-            _git(project, ["clone", "--no-checkout", project.repository, str(root)], root.parent, log)
-        _git(project, ["fetch", "--prune", "--tags", "--force", "origin"], root, log)
         ref = job["ref"]
-        for candidate, branch in ((f"refs/remotes/origin/{ref}", ref), (f"refs/tags/{ref}", None), (ref, None)):
-            sha = _git(project, ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], root, log,
-                       check=False)
-            if sha:
-                break
-        else:
-            raise Refused(f"'{ref}' is not a branch, tag or commit of {project.repository}")
-        if branch:              # a local branch of the same name, as CI's checkout makes - history's lines
-            _git(project, ["checkout", "--force", "-B", branch, sha], root, log)
-        else:
-            _git(project, ["checkout", "--force", "--detach", sha], root, log)
-        _git(project, ["clean", "-ffdx", "-e", "/.godot/", "-e", "/.devultest/"], root, log)
+        with GIT_LOCK:
+            root = ensure_checkout(self.settings, project, log)
+            _git(project, ["fetch", "--prune", "--tags", "--force", "origin"], root, log)
+            for candidate, branch in ((f"refs/remotes/origin/{ref}", ref), (f"refs/tags/{ref}", None),
+                                      (ref, None)):
+                sha = _git(project, ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], root, log,
+                           check=False)
+                if sha:
+                    break
+            else:
+                raise Refused(f"'{ref}' is not a branch, tag or commit of {project.repository}")
+            if branch:          # a local branch of the same name, as CI's checkout makes - history's lines
+                _git(project, ["checkout", "--force", "-B", branch, sha], root, log)
+            else:
+                _git(project, ["checkout", "--force", "--detach", sha], root, log)
+            _git(project, ["clean", "-ffdx", "-e", "/.godot/", "-e", "/.devultest/"], root, log)
 
         found = KIT.search((root / "addons" / "devultest" / "devul_version.gd").read_text(encoding="utf-8")) \
             if (root / "addons" / "devultest" / "devul_version.gd").is_file() else None
@@ -185,6 +184,15 @@ class Worker(threading.Thread):
             db.execute("""UPDATE requests SET status = ?, ended = ?, commit_sha = ?, run = ?, exit = ?,
                           reason = ? WHERE id = ?""",
                        (status, store.now(), sha, run_id, code, reason or None, job["id"]))
+
+
+def ensure_checkout(settings: Settings, project, log) -> Path:
+    """The project's one checkout - cloned the first time anything needs it. Hold GIT_LOCK."""
+    root = settings.database.parent / "checkouts" / project.name
+    if not (root / ".git").is_dir():
+        root.parent.mkdir(parents=True, exist_ok=True)
+        _git(project, ["clone", "--no-checkout", project.repository, str(root)], root.parent, log)
+    return root
 
 
 def _git(project, args: list[str], cwd: Path, log, check: bool = True) -> str:

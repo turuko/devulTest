@@ -47,8 +47,8 @@ def _work(db, args) -> None:
     work.expire_leases(db)
     match args.work_command:
         case "list":
-            found = work.items(db, statuses=None if args.all else ("open",))
-            print(readout.work_items(found) if found else "no open items")
+            found = work.items(db, statuses=None if args.all else work.LIVE)
+            print(readout.work_items(found) if found else "no open or triaged items")
         case "show":
             print(readout.work_item(work.show(db, args.id)))
         case "claim":

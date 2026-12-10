@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "triage result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["classification", "confidence", "first_bad", "recommendation", "summary", "evidence"],
+  "properties": {
+    "classification": {
+      "enum": ["regression", "intended_change", "nondeterminism", "environment", "test_bug", "unknown"]
+    },
+    "confidence": { "enum": ["low", "medium", "high"] },
+    "first_bad": {
+      "description": "The first run that shows the change, and the last before it that does not - null only when it cannot be told.",
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run", "commit"],
+          "properties": {
+            "run": { "type": "string", "minLength": 1 },
+            "commit": { "type": "string", "minLength": 7 },
+            "machine": { "type": "string" },
+            "last_good_run": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "location": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "recommendation": { "enum": ["accept_baseline", "fix_code", "fix_test", "rerun", "investigate"] },
+    "summary": { "type": "string", "minLength": 20, "maxLength": 2000 },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "ref", "shows"],
+        "properties": {
+          "kind": { "enum": ["run", "check", "measure", "diff", "log"] },
+          "ref": { "type": "string", "minLength": 1, "description": "A run id for run, diff and log; a key for check and measure." },
+          "shows": { "type": "string", "minLength": 5, "maxLength": 500 }
+        }
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

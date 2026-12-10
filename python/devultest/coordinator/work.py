@@ -10,12 +10,13 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
-from . import notes
+from . import notes, store
 
 BROKEN = ("timeout", "crash", "setup")
 VERDICTS = "('pass', 'fail', 'timeout', 'crash', 'setup')"
 LEASE_MINUTES = 30
-
+LIVE = ("open", "triaged")            # still raised somewhere: clears, takes runs, shows as work
+AFTER = {"triage": "triaged"}         # the status a skill's accepted result moves an item to
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -66,11 +67,11 @@ def on_run(db: sqlite3.Connection, run_id: int) -> list[list]:
         item = db.execute("SELECT * FROM items WHERE project = ? AND signature = ?",
                           (run["project"], r["signature"])).fetchone()
         if item is None:
-            item_id = db.execute(
+            item_id = store.inserted(db.execute(
                 """INSERT INTO items (project, suite, kind, signature, keys, status, created, updated)
                    VALUES (?, ?, ?, ?, ?, 'open', ?, ?)""",
                 (run["project"], suite, r["kind"], r["signature"], json.dumps(r["keys"]), now,
-                 now)).lastrowid
+                 now)))
             action = "created"
         else:
             item_id = item["id"]
@@ -93,7 +94,7 @@ def _clear(db: sqlite3.Connection, run: sqlite3.Row, raised: dict, now: str) -> 
     signatures = {r["signature"] for r in raised.values()}
     candidates = db.execute(
         """SELECT DISTINCT i.* FROM items i JOIN item_runs ir ON ir.item_id = i.id
-           WHERE i.project = ? AND i.status = 'open' AND ir.branch IS ? AND ir.machine = ?""",
+           WHERE i.project = ? AND i.status IN ('open', 'triaged') AND ir.branch IS ? AND ir.machine = ?""",
         (run["project"], run["branch"], run["machine"])).fetchall()
     actions = []
     for item in candidates:
@@ -178,6 +179,25 @@ def close(db: sqlite3.Connection, item_id: int, actor: str, reason: str = "") ->
     _event(db, item_id, now, "closed", actor, detail=reason)
 
 
+def submit(db: sqlite3.Connection, item_id: int, holder: str, skill: str, version: str, result: dict,
+           model: str | None, harness: str | None) -> dict:
+    """A result, already checked against its skill, from the item's lease holder: kept with its
+    provenance; the item moves on (a triage to 'triaged') and the lease ends."""
+    now = _iso(_now())
+    expire_leases(db, now)
+    _held_by(db, item_id, holder)
+    result_id = store.inserted(db.execute(
+        """INSERT INTO results (item_id, skill, skill_version, author, model, harness, result, created)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (item_id, skill, version, holder, model, harness, json.dumps(result, sort_keys=True), now)))
+    status = AFTER.get(skill, _get(db, item_id)["status"])
+    db.execute("""UPDATE items SET status = ?, lease_holder = NULL, lease_expires = NULL, updated = ?
+                  WHERE id = ?""", (status, now, item_id))
+    headline = result.get("classification") or ""
+    _event(db, item_id, now, "result", holder, detail=f"{skill} #{result_id}" + (f": {headline}" if headline else ""))
+    return {"result": result_id, "item": item_id, "status": status, "skill_version": version}
+
+
 def reopen(db: sqlite3.Connection, item_id: int, actor: str) -> None:
     now = _iso(_now())
     if _get(db, item_id)["status"] == "open":
@@ -211,7 +231,7 @@ def items(db: sqlite3.Connection, *, project: str | None = None,
 
 
 def for_situation(db: sqlite3.Connection, project: str, since: str) -> dict:
-    return {"open": items(db, project=project),
+    return {"open": items(db, project=project, statuses=LIVE),
             "ended": items(db, project=project, statuses=("cleared", "closed"), since=since)}
 
 
@@ -230,7 +250,11 @@ def show(db: sqlite3.Connection, item_id: int) -> dict:
             "events": sorted([dict(e) for e in events]
                              + [{"at": n["created"], "kind": "note", "actor": n["author"], "run": None,
                                  "detail": n["text"]} for n in notes.on(db, item["project"], "item", item_id)],
-                             key=lambda e: e["at"])}
+                             key=lambda e: e["at"]),
+            "results": [{"result": r["id"], "skill": r["skill"], "skill_version": r["skill_version"],
+                         "author": r["author"], "model": r["model"], "harness": r["harness"],
+                         "created": r["created"], "result_body": json.loads(r["result"])}
+                        for r in db.execute("SELECT * FROM results WHERE item_id = ? ORDER BY id", (item_id,))]}
 
 
 # --- pieces -----------------------------------------------------------------------------------------

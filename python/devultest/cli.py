@@ -240,6 +240,8 @@ def _accept(args) -> int:
             raise Refused(f"'{name}' failed in run {run_id} - fix it, or accept it with "
                           "--allow-failures")
         results = run.records.read(folder / f"{name}.jsonl")
+        if results is None:
+            raise Refused(f"run {run_id} has no {name}.jsonl - its results cannot be a baseline")
         path = baseline.path_for(project, target, name)
         snap = baseline.snapshot(results)
         d = diff.compare(name, snap, baseline.load(path), project.tolerances, "the baseline")

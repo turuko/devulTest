@@ -9,7 +9,11 @@ from pathlib import Path
 from ..config import _read_toml, _Table
 from ..errors import SetupError
 
+import re
+
+
 DEFAULT_PATH = Path("/etc/devultest/coordinator.toml")
+HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$")
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,9 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
     host = server.string("host", "127.0.0.1")
     port = server.whole("port", 8765)
     names = server.strings("names", ())
+    for name in names:
+        if not HOST.match(name):
+            raise SetupError(f"{path}: [server] names: '{name}' is not a host name")
     server.done()
     if not 0 < port < 65536:
         raise SetupError(f"{path}: [server] port {port} is not a port")
