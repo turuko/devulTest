@@ -6,7 +6,7 @@
   "required": ["classification", "confidence", "first_bad", "recommendation", "summary", "evidence"],
   "properties": {
     "classification": {
-      "enum": ["regression", "intended_change", "nondeterminism", "environment", "test_bug", "unknown"]
+      "enum": ["regression", "intended_change", "baseline_changed", "nondeterminism", "environment", "test_bug", "unknown"]
     },
     "confidence": { "enum": ["low", "medium", "high"] },
     "first_bad": {
@@ -42,8 +42,8 @@
         "additionalProperties": false,
         "required": ["kind", "ref", "shows"],
         "properties": {
-          "kind": { "enum": ["run", "check", "measure", "diff", "log"] },
-          "ref": { "type": "string", "minLength": 1, "description": "A run id for run, diff and log; a key for check and measure." },
+          "kind": { "enum": ["run", "check", "measure", "diff", "log", "commit"] },
+          "ref": { "type": "string", "minLength": 1, "description": "A run id for run, diff and log; a key for check and measure; a commit id for commit." },
           "shows": { "type": "string", "minLength": 5, "maxLength": 500 }
         }
       }

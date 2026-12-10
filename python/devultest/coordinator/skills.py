@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 import tomllib
+import hashlib
 from pathlib import Path
 
 import jsonschema
@@ -43,8 +44,10 @@ def load(settings: Settings, project: str, name: str) -> dict:
     jsonschema.Draft202012Validator.check_schema(schema)
     commit, guide, notes = _project_half(settings, project, name)
     generic_guide = (_root() / "guide.md").read_text(encoding="utf-8") if (_root() / "guide.md").is_file() else ""
+    digest = hashlib.sha256((folder / "SKILL.md").read_bytes()
+                            + (folder / "result.schema.json").read_bytes()).hexdigest()[:7]
     return {"name": name, "description": meta.get("description", ""),
-            "version": __version__ + (f"+{commit[:7]}" if commit else ""),
+            "version": f"{__version__}+{digest}" + (f".{commit[:7]}" if commit else ""),
             "tools": meta.get("allowed-tools", "").split(), "procedure": body.strip(),
             "project_notes": notes.strip(), "guide": "\n\n".join(t.strip() for t in (generic_guide, guide) if t.strip()),
             "result_schema": schema}

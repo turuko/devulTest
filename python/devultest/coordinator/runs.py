@@ -159,9 +159,9 @@ class Worker(threading.Thread):
         found = KIT.search((root / "addons" / "devultest" / "devul_version.gd").read_text(encoding="utf-8")) \
             if (root / "addons" / "devultest" / "devul_version.gd").is_file() else None
         kit = found.group(1) if found else None
-        if kit != __version__:
-            raise Refused(f"{ref} ({sha[:7]}) carries the kit {kit or 'not at all'}; this coordinator "
-                          f"is {__version__} and runs only its own version")
+        if kit is None or kit.split(".")[:2] != __version__.split(".")[:2]:
+            raise Refused(f"{ref} ({sha[:7]}) carries the kit {kit or 'not at all'}; this coordinator is "
+                          f"{__version__} and runs kit {'.'.join(__version__.split('.')[:2])}.x")
         return root, sha
 
     def _run(self, job: dict, root: Path, log) -> tuple[str, int]:
