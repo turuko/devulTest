@@ -206,6 +206,9 @@ def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: 
     (folder / "report.txt").write_text(report.text(manifest, diffs), encoding="utf-8")
     (folder / "report.md").write_text(report.markdown(manifest, diffs), encoding="utf-8")
     (folder / "junit.xml").write_text(report.junit(manifest, folder), encoding="utf-8")
+    (folder / "diff.json").write_text(
+        json.dumps({"format": 1, "suites": {n: diff.as_json(d) for n, d in diffs.items()}},
+                   indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (project.results / "latest").write_text(run_id + "\n", encoding="utf-8", newline="\n")
 
     print("\n".join(report.diff_block(diffs, limit=10)))

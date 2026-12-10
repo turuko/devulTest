@@ -1,6 +1,8 @@
 """The coordinator's one app: MCP at /mcp, and plain HTTP routes beside it, served by uvicorn."""
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.concurrency import run_in_threadpool
@@ -8,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .. import __version__
-from . import intake, store
+from . import intake, queries, store
 from .settings import Settings
 
 MAX_PUSH = 32 * 1024 * 1024
@@ -17,11 +19,39 @@ INSTRUCTIONS = ("devulTest's coordinator: a project's test runs, their baselines
                 "work they raise, and the fleet's shared context.")
 
 
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+
+
+def _need(params, name: str) -> str:
+    value = params.get(name)
+    if not value:
+        raise queries.BadQuery(f"'{name}' is missing")
+    return value
+
+
 def build(settings: Settings) -> MCPServer:
     server = MCPServer(name="devultest", version=__version__, instructions=INSTRUCTIONS)
 
+    async def answer(request: Request, ask: Callable) -> JSONResponse:
+        """A read route: a live token with the read scope, then the query, in a worker thread."""
+        token = _bearer(request)
+
+        def work() -> dict:
+            with store.connect(settings.database) as db:
+                if not token or store.check_token(db, token, "read") is None:
+                    raise intake.Denied("no valid read token")
+                return ask(db)
+        try:
+            return JSONResponse(await run_in_threadpool(work))
+        except intake.Denied as e:
+            return JSONResponse({"error": str(e)}, status_code=401)
+        except queries.BadQuery as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     # Custom routes bypass the SDK's authorization: /health is public by design, and every
-    # later route checks its own token.
+    # other route checks its own token.
     @server.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
         def count() -> int:
@@ -36,8 +66,7 @@ def build(settings: Settings) -> MCPServer:
 
     @server.custom_route("/ingest", methods=["POST"])
     async def ingest(request: Request) -> JSONResponse:
-        auth = request.headers.get("authorization", "")
-        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        token = _bearer(request)
         body = await request.body()
         if len(body) > MAX_PUSH:
             return JSONResponse({"error": "the push is larger than 32 MB"}, status_code=413)
@@ -49,6 +78,22 @@ def build(settings: Settings) -> MCPServer:
             return JSONResponse({"error": str(e)}, status_code=409)
         except intake.Invalid as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+
+    @server.custom_route("/api/situation", methods=["GET"])
+    async def situation(request: Request) -> JSONResponse:
+        q = request.query_params
+        return await answer(request, lambda db: queries.situation(
+            db, _need(q, "project"), queries.since_time(q.get("since"))))
+
+    @server.custom_route("/api/history", methods=["GET"])
+    async def history(request: Request) -> JSONResponse:
+        q = request.query_params
+        given = q.getlist("param")
+        return await answer(request, lambda db: queries.history(
+            db, _need(q, "project"), _need(q, "key"),
+            params=queries.parse_params(given) if given else None,
+            machine=q.get("machine"), branch=q.get("branch"), source=q.get("source"),
+            dirty=q.get("dirty") == "1", limit=queries.whole(q.get("limit"), 50)))
 
     return server
 

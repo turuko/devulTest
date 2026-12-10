@@ -44,6 +44,16 @@ SCHEMA = [
         run_id INTEGER NOT NULL REFERENCES runs(id), suite TEXT NOT NULL, type TEXT NOT NULL,
         message TEXT, source TEXT, expected INTEGER, grp TEXT);
     """,
+    """
+    ALTER TABLE runs ADD COLUMN ci_attempt INTEGER;
+    CREATE INDEX runs_by_line ON runs (project, branch, machine, started);
+    CREATE INDEX checks_failing ON checks (run_id) WHERE ok = 0;
+    CREATE TABLE differences (
+        run_id INTEGER NOT NULL REFERENCES runs(id), suite TEXT NOT NULL, kind TEXT NOT NULL,
+        key TEXT NOT NULL, params TEXT, label TEXT, before TEXT, after TEXT, unit TEXT,
+        newly INTEGER);
+    CREATE INDEX differences_by_run ON differences (run_id);
+    """,
 ]
 
 
@@ -112,19 +122,22 @@ def find_run(db: sqlite3.Connection, project: str, machine: str, run: str) -> sq
 
 def add_run(db: sqlite3.Connection, folder: Path, manifest: dict, origin: dict, content_hash: str,
             pushed_by: str) -> int:
-    """A run, its suites, and every check, measurement and event in its results files."""
+    """A run, its suites, every check, measurement and event in its results files, and what its
+    diff.json says changed against the baseline."""
     git, godot = manifest.get("git") or {}, manifest.get("godot") or {}
+    attempt = origin.get("ci_attempt")
     cursor = db.execute(
         """INSERT INTO runs (project, machine, run, platform, commit_sha, short, branch, dirty,
                runner, godot, godot_hash, started, ended, exit, strict, source, ci_url, ci_event,
-               ci_ref, pushed, pushed_by, content_hash, folder)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               ci_ref, pushed, pushed_by, content_hash, folder, ci_attempt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (manifest["project"], manifest["machine"], manifest["run"], manifest.get("platform"),
          git.get("commit"), git.get("short"), git.get("branch"), _flag(git.get("dirty")),
          manifest.get("runner"), godot.get("version"), godot.get("hash"), manifest.get("started"),
          manifest.get("ended"), manifest.get("exit"), _flag(manifest.get("strict")),
          origin.get("source", "local"), origin.get("ci_url"), origin.get("ci_event"),
-         origin.get("ci_ref"), now(), pushed_by, content_hash, str(folder)))
+         origin.get("ci_ref"), now(), pushed_by, content_hash, str(folder),
+         attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None))
     run_id = cursor.lastrowid
     diffs = manifest.get("diff") or {}
     for name, entry in (manifest.get("suites") or {}).items():
@@ -137,7 +150,40 @@ def add_run(db: sqlite3.Connection, folder: Path, manifest: dict, origin: dict, 
         results = records.read(folder / f"{name}.jsonl")
         if results is not None:
             _add_records(db, run_id, name, results)
+    differences = folder / "diff.json"
+    if differences.is_file():
+        _add_differences(db, run_id, json.loads(differences.read_text(encoding="utf-8")))
     return run_id
+
+
+def _add_differences(db: sqlite3.Connection, run_id: int, data: dict) -> None:
+    """diff.json: what the runner found against the baseline, a row per difference."""
+    rows = []
+    for suite, d in (data.get("suites") or {}).items():
+        for f in d.get("failing", []):
+            rows.append((suite, "failing", f["key"], None, f.get("label"), None, None, None,
+                         int(bool(f.get("newly")))))
+        for f in d.get("fixed", []):
+            rows.append((suite, "fixed", f["key"], None, f.get("label"), None, None, None, None))
+        for m in d.get("moved", []):
+            rows.append((suite, "moved", m["key"], _json(m.get("params") or {}), None,
+                         _json(m.get("before")), _json(m.get("after")), m.get("unit"), None))
+        for c in d.get("labels", []):
+            rows.append((suite, "label", c["key"], None, None, _json(c.get("before")),
+                         _json(c.get("after")), None, None))
+        for r in d.get("renamed", []):
+            rows.append((suite, "renamed", r["after"], None, None, _json(r["before"]),
+                         _json(r["after"]), None, None))
+        for kind, field in (("appeared", "appeared"), ("vanished", "vanished"),
+                            ("warning", "new_warnings")):
+            rows += [(suite, kind, text, None, None, None, None, None, None)
+                     for text in d.get(field, [])]
+    db.executemany("INSERT INTO differences VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   [(run_id, *row) for row in rows])
+
+
+def _json(value: object) -> str | None:
+    return None if value is None else json.dumps(value, sort_keys=True)
 
 
 def _add_records(db: sqlite3.Connection, run_id: int, suite: str, results: records.ResultsFile) -> None:

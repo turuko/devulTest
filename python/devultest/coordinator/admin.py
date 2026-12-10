@@ -29,6 +29,7 @@ def main(args, settings: Settings) -> int:
                 print(f"revoked '{args.name}'")
             case "runs":
                 for row in store.recent_runs(db, args.limit):
-                    print(f"  {row['run']:<26} {row['machine']:<11} {row['source']:<5} "
+                    source = row["source"] + (f" #{row['ci_attempt']}" if row["ci_attempt"] else "")
+                    print(f"  {row['run']:<26} {row['machine']:<11} {source:<6} "
                           f"{row['branch'] or '-':<14} exit {row['exit']}   {row['suite_list'] or ''}")
     return EXIT_CLEAN

@@ -1,1 +1,1 @@
-const VERSION := "0.4.1"
+const VERSION := "0.5.0"

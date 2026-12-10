@@ -14,7 +14,7 @@ from pathlib import Path
 from . import store
 from .settings import Settings
 
-FILES = re.compile(r"^(run\.json|push\.json|[A-Za-z0-9_-]+\.(?:jsonl|log)|report\.(?:txt|md)|junit\.xml)$")
+FILES = re.compile(r"^(run\.json|push\.json|diff\.json|[A-Za-z0-9_-]+\.(?:jsonl|log)|report\.(?:txt|md)|junit\.xml)$")
 PLAIN = re.compile(r"^[A-Za-z0-9._-]+$")
 MAX_UNPACKED = 256 * 1024 * 1024
 
@@ -47,6 +47,8 @@ def receive(settings: Settings, token: str, body: bytes) -> dict:
     try:
         manifest = json.loads(files["run.json"])
         origin = json.loads(files["push.json"]) if "push.json" in files else {}
+        if "diff.json" in files:
+            json.loads(files["diff.json"])
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise Invalid(f"unreadable JSON in the push: {e}") from e
     names = {k: str(manifest.get(k) or "") for k in ("project", "machine", "run")}

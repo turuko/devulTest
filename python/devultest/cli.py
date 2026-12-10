@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 
 import os
+import json
 
-from . import __version__, baseline, config, diff, launch, listing, push, report, run, sync
+from . import __version__, baseline, config, diff, launch, listing, push, readout, remote, report, run, sync
 from .errors import EXIT_CLEAN, EXIT_FAIL, EXIT_MOVED, EXIT_SETUP, Refused, SetupError
 
 
@@ -90,9 +91,32 @@ def main(argv: list[str] | None = None) -> int:
     p = commands.add_parser("push", help="send a run to the coordinator")
     p.add_argument("run", nargs="?", help="a run id (default: the latest)")
     p.add_argument("--from", dest="from_folder", type=Path, help="a run folder from elsewhere")
-    p.add_argument("--to", help=f"the coordinator's URL (default: ${push.URL_ENV})")
+    p.add_argument("--to", help=f"the coordinator's URL (default: ${remote.URL_ENV})")
     p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
     p.set_defaults(handler=_push)
+
+    p = commands.add_parser("situation", help="what the coordinator knows now - failing, "
+                                              "awaiting acceptance, unstable")
+    p.add_argument("--since", default="24h",
+                   help="what counts as recent: 90m, 24h, 7d or an ISO time (24h)")
+    p.add_argument("--to", help=f"the coordinator's URL (default: ${remote.URL_ENV})")
+    p.add_argument("--json", action="store_true", help="the coordinator's answer, as it came")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_situation)
+
+    p = commands.add_parser("history", help="a measurement or a check across the pushed runs")
+    p.add_argument("key")
+    p.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                   help="one parameter set of a measurement (repeatable)")
+    p.add_argument("--machine", help="only this machine's runs")
+    p.add_argument("--branch", help="only this branch's runs")
+    p.add_argument("--source", choices=["ci", "local"], help="only CI's runs, or only local ones")
+    p.add_argument("--dirty", action="store_true", help="include runs made from uncommitted changes")
+    p.add_argument("--limit", type=int, default=50, help="how many of the newest runs (50)")
+    p.add_argument("--to", help=f"the coordinator's URL (default: ${remote.URL_ENV})")
+    p.add_argument("--json", action="store_true", help="the coordinator's answer, as it came")
+    p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
+    p.set_defaults(handler=_history)
 
     p = commands.add_parser("fleet", help="administer the coordinator, on its own machine")
     p.add_argument("--config", type=Path,
@@ -100,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     fleet = p.add_subparsers(dest="fleet_command", required=True, metavar="command")
     q = fleet.add_parser("token-add", help="make a token - shown once")
     q.add_argument("name")
-    q.add_argument("--scope", action="append", required=True, choices=["push"])
+    q.add_argument("--scope", action="append", required=True, choices=["push", "read"])
     fleet.add_parser("tokens", help="list the tokens")
     q = fleet.add_parser("token-revoke", help="revoke a token")
     q.add_argument("name")
@@ -252,6 +276,27 @@ def _push(args) -> int:
     result = push.push(folder, args.to)
     print(f"{result['status']}: run {result['run']} of {result['project']} on {result['machine']}")
     return EXIT_CLEAN
+
+
+def _situation(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    answer = remote.call("/api/situation", url=args.to,
+                         query=[("project", project.name), ("since", args.since)])
+    print(json.dumps(answer, indent=2) if args.json else readout.situation(answer))
+    return EXIT_CLEAN
+
+
+def _history(args) -> int:
+    project = config.load_project(config.find_project(args.project))
+    query = [("project", project.name), ("key", args.key), ("limit", str(args.limit))]
+    query += [("param", p) for p in args.param]
+    query += [(name, getattr(args, name)) for name in ("machine", "branch", "source")
+              if getattr(args, name)]
+    if args.dirty:
+        query.append(("dirty", "1"))
+    answer = remote.call("/api/history", url=args.to, query=query)
+    print(json.dumps(answer, indent=2) if args.json else readout.history(answer))
+    return EXIT_FAIL if answer["kind"] == "none" else EXIT_CLEAN
 
 
 def _fleet(args) -> int:

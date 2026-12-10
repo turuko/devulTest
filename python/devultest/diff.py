@@ -93,3 +93,17 @@ def compare(suite: str, now: dict, before: dict | None, tolerances: dict[str, fl
 
     d.new_warnings = sorted(set(now["warnings"]) - set(before.get("warnings", [])))
     return d
+
+
+def as_json(d: SuiteDiff) -> dict:
+    """The whole diff, as the coordinator indexes it - what report.txt says, as fields."""
+    return {
+        "against": d.against,
+        "failing": [{"key": k, "label": label, "newly": newly} for k, label, newly in d.failing],
+        "fixed": [{"key": k, "label": label} for k, label in d.fixed],
+        "moved": [{"key": m.key, "params": m.params, "before": m.before, "after": m.after,
+                   "unit": m.unit} for m in d.moved],
+        "labels": [{"key": k, "before": a, "after": b} for k, a, b in d.labels],
+        "renamed": [{"before": a, "after": b} for a, b in d.renamed],
+        "appeared": d.appeared, "vanished": d.vanished, "new_warnings": d.new_warnings,
+    }
