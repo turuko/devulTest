@@ -98,6 +98,16 @@ SCHEMA = [
         filed TEXT, closed TEXT);
     CREATE INDEX lessons_by_author ON lessons (author, created);
     """,
+    """
+    ALTER TABLE tokens ADD COLUMN item_id INTEGER;
+    CREATE TABLE leases (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, item_id INTEGER NOT NULL REFERENCES items(id),
+        profile TEXT NOT NULL, model TEXT NOT NULL, harness TEXT NOT NULL, auth TEXT NOT NULL,
+        status TEXT NOT NULL, started TEXT NOT NULL, ended TEXT, exit INTEGER, seconds REAL,
+        cost_usd REAL, result_id INTEGER, reason TEXT, started_by TEXT NOT NULL, token_name TEXT);
+    CREATE INDEX leases_by_status ON leases (status, id);
+    CREATE TABLE fleet_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated TEXT NOT NULL);
+    """,
 ]
 
 
@@ -140,11 +150,11 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def add_token(db: sqlite3.Connection, name: str, scopes: list[str]) -> str:
-    """A new token, returned once; only its hash is kept."""
+def add_token(db: sqlite3.Connection, name: str, scopes: list[str], item: int | None = None) -> str:
+    """A new token, returned once; only its hash is kept. A lease's token is bound to its item."""
     token = "dvt_" + secrets.token_urlsafe(32)
-    db.execute("INSERT INTO tokens (name, hash, scopes, created) VALUES (?, ?, ?, ?)",
-               (name, _hash(token), " ".join(sorted(set(scopes))), now()))
+    db.execute("INSERT INTO tokens (name, hash, scopes, created, item_id) VALUES (?, ?, ?, ?, ?)",
+               (name, _hash(token), " ".join(sorted(set(scopes))), now(), item))
     return token
 
 
@@ -155,11 +165,12 @@ def check_token(db: sqlite3.Connection, token: str, scope: str) -> str | None:
     return row["name"] if row is not None and scope in row["scopes"].split() else None
 
 
-def token_info(db: sqlite3.Connection, token: str) -> tuple[str, list[str]] | None:
-    """A live token's name and scopes - for MCP, where each tool checks its own scope."""
-    row = db.execute("SELECT name, scopes FROM tokens WHERE hash = ? AND revoked IS NULL",
+def token_info(db: sqlite3.Connection, token: str) -> tuple[str, list[str], int | None] | None:
+    """A live token's name, scopes and the item it is bound to - for MCP, where each tool checks
+    its own scope."""
+    row = db.execute("SELECT name, scopes, item_id FROM tokens WHERE hash = ? AND revoked IS NULL",
                      (_hash(token),)).fetchone()
-    return None if row is None else (row["name"], row["scopes"].split())
+    return None if row is None else (row["name"], row["scopes"].split(), row["item_id"])
 
 
 def tokens(db: sqlite3.Connection) -> list[sqlite3.Row]:

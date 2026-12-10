@@ -32,6 +32,32 @@ class GitHubSettings:
 
 
 @dataclass(frozen=True)
+class Profile:
+    name: str
+    harness: str                  # "claude-code" - the one harness so far
+    model: str
+    auth: str                     # "api-key" (the Console's credits) or "subscription" (the fallback)
+    roles: tuple[str, ...]
+    concurrent: int
+    time_minutes: int
+    budget_usd: float | None      # per run, for api-key profiles
+    max_turns: int
+    fallback_for: str | None      # the profile this one stands in for when its credits run out
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class FleetSettings:
+    coordinator_url: str          # how an agent on this machine reaches the coordinator
+    claude: Path = Path("/usr/local/bin/claude")
+    proxy: str = "http://127.0.0.1:8888"
+    api_key_file: Path | None = None
+    oauth_token_file: Path | None = None
+    daily_usd: float = 5.0
+    settle_minutes: int = 5
+
+
+@dataclass(frozen=True)
 class Settings:
     path: Path
     host: str
@@ -40,6 +66,8 @@ class Settings:
     database: Path
     projects: dict[str, ProjectSettings] = field(default_factory=dict)
     github: GitHubSettings | None = None
+    fleet: FleetSettings | None = None
+    profiles: dict[str, Profile] = field(default_factory=dict)
     
     @property
     def url(self) -> str:
@@ -80,5 +108,37 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github.devultest_repository):
             raise SetupError(f"{path}: [github] devultest_repository '{github.devultest_repository}' is not owner/name")
 
+    f = _Table(top.table("fleet", {}), "[fleet]")
+    key, oauth = f.string("api_key_file", ""), f.string("oauth_token_file", "")
+    fleet = FleetSettings(f"http://127.0.0.1:{port}", Path(f.string("claude", "/usr/local/bin/claude")),
+                          f.string("proxy", "http://127.0.0.1:8888"), Path(key) if key else None,
+                          Path(oauth) if oauth else None, f.number("daily_usd", 5.0), f.whole("settle_minutes", 5))
+    f.done()
+
+    profiles: dict[str, Profile] = {}
+    for name, table in top.table("profiles", {}).items():
+        t = _Table(table, f"[profiles.{name}]")
+        auth = t.string("auth")
+        budget = t.number("budget_usd", 0.0)
+        profile = Profile(name, t.string("harness", "claude-code"), t.string("model"), auth,
+                          t.strings("roles", ("triage",)), t.whole("concurrent", 1), t.whole("time_minutes", 20),
+                          budget or None, t.whole("max_turns", 60), t.string("fallback_for", "") or None,
+                          t.boolean("enabled", True))
+        t.done()
+        where = f"{path}: [profiles.{name}]"
+        if profile.harness != "claude-code":
+            raise SetupError(f"{where}: harness '{profile.harness}' - only claude-code is supported")
+        if auth == "api-key" and (profile.budget_usd is None or fleet.api_key_file is None):
+            raise SetupError(f"{where}: an api-key profile needs budget_usd, and [fleet] api_key_file")
+        if auth == "subscription" and fleet.oauth_token_file is None:
+            raise SetupError(f"{where}: a subscription profile needs [fleet] oauth_token_file")
+        if auth not in ("api-key", "subscription"):
+            raise SetupError(f"{where}: auth is 'api-key' or 'subscription'")
+        profiles[name] = profile
+    for profile in profiles.values():
+        if profile.fallback_for and profile.fallback_for not in profiles:
+            raise SetupError(f"{path}: [profiles.{profile.name}] falls back for '{profile.fallback_for}', "
+                             "which is not a profile")
+
     top.done()
-    return Settings(path, host, port, names, database, projects, github)
+    return Settings(path, host, port, names, database, projects, github, fleet, profiles)

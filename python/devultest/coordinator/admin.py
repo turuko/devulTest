@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import lessons, runs, store, work
+from . import agents, lessons, runs, store, work
 from .settings import Settings
 
 
@@ -35,6 +35,33 @@ def main(args, settings: Settings) -> int:
                           f"{row['branch'] or '-':<14} exit {row['exit']}   {row['suite_list'] or ''}")
             case "work":
                 _work(db, args)
+            case "agents":
+                drained = agents.get_state(db, "drained") == "1"
+                cap = settings.fleet.daily_usd if settings.fleet else 0
+                print(f"  fleet {'DRAINED' if drained else 'running'} - spent today ${agents.spent_today(db):.2f} "
+                      f"of ${cap:.2f}")
+                for name, profile in settings.profiles.items():
+                    fallback = agents.get_state(db, f"fallback:{name}") == "1"
+                    print(f"  profile {name:<16} {profile.model:<20} {profile.auth:<12} "
+                          f"{'enabled' if profile.enabled else 'disabled'}{' - ON FALLBACK' if fallback else ''}")
+                for row in agents.recent(db, args.limit):
+                    cost = f"${row['cost_usd']:.2f}" if row["cost_usd"] is not None else "-"
+                    print(f"  lease {row['id']:<4} item #{row['item_id']:<4} {row['profile']:<16} {row['status']:<8} "
+                          f"{cost:>7} {row['started']}  {row['reason'] or ''}")
+            case "drain":
+                agents.set_state(db, "drained", "1")
+                print("drained - no new agents start; running ones finish")
+            case "resume":
+                if args.profile:
+                    agents.set_state(db, f"fallback:{args.profile}", None)
+                    print(f"{args.profile} is primary again")
+                else:
+                    agents.set_state(db, "drained", None)
+                    print("resumed - agents start again")
+            case "stop":
+                print(f"stopped lease(s): {agents.stop_all(settings) or 'none running'}")
+            case "launch":
+                print(agents.launch(settings, args.item, args.profile, "fleet"))
             case "lessons":
                 if args.file:
                     print(f"filed {lessons.file_pending(settings)} pending lesson(s)")

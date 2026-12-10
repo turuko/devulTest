@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 from pydantic import AnyHttpUrl
 
 from .. import __version__
-from . import intake, lessons, queries, runs, store, tools
+from . import agents, intake, lessons, queries, runs, store, tools
 from .settings import Settings
 
 MAX_PUSH = 32 * 1024 * 1024
@@ -44,11 +44,14 @@ class Tokens:
         self.settings = settings
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        def look() -> tuple[str, list[str]] | None:
+        def look() -> tuple[str, list[str], int | None] | None:
             with store.connect(self.settings.database) as db:
                 return store.token_info(db, token)
         found = await run_in_threadpool(look)
-        return None if found is None else AccessToken(token=token, client_id=found[0], scopes=found[1])
+        if found is None:
+            return None
+        return AccessToken(token=token, client_id=found[0], scopes=found[1],
+                           claims={"item": found[2]} if found[2] is not None else None)
 
 
 def build(settings: Settings) -> MCPServer:
@@ -140,6 +143,9 @@ def serve(settings: Settings) -> None:
     runs.Worker(settings).start()
     if settings.github is not None:
         lessons.Filer(settings).start()
+    if settings.profiles:
+        agents.Dispatcher(settings).start()
+    
     app = build(settings).streamable_http_app(host=settings.host,
                                               transport_security=transport_security(settings))
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")

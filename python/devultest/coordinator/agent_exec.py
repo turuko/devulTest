@@ -1,0 +1,30 @@
+"""Runs inside devultest-agent@<lease>.service, as devul-agent: reads the lease's spec, runs the
+harness with its time limit, and records how it ended. Standard library only - nothing of the
+coordinator is imported into the agent's process."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def main(root: Path) -> int:
+    spec = json.loads((root / "private" / "spec.json").read_text(encoding="utf-8"))
+    started = time.time()
+    with (root / "output.json").open("w", encoding="utf-8") as out, \
+            (root / "stderr.log").open("w", encoding="utf-8") as err:
+        try:
+            done = subprocess.run(spec["argv"], cwd=spec["cwd"], stdin=subprocess.DEVNULL, stdout=out,
+                                  stderr=err, timeout=spec["timeout"])
+            code, timed_out = done.returncode, False
+        except subprocess.TimeoutExpired:
+            code, timed_out = None, True
+    (root / "exit.json").write_text(json.dumps({"exit": code, "timed_out": timed_out,
+                                                "seconds": round(time.time() - started, 1)}), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(Path(sys.argv[1])))

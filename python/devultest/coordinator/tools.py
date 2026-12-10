@@ -34,6 +34,13 @@ def register(server: MCPServer, settings: Settings) -> None:
         except (Refused, queries.BadQuery) as e:
             raise ToolError(str(e)) from e
 
+    def bound_to(item: int | None) -> None:
+        """A lease's token works only on its own item."""
+        token = get_access_token()
+        bound = (token.claims or {}).get("item") if token is not None else None
+        if bound is not None and item is not None and item != bound:
+            raise ToolError(f"this token belongs to the lease on item #{bound}, not #{item}")
+
     def which(db: sqlite3.Connection, project: str | None) -> str:
         return queries.project_of(db, settings.projects, project)
 
@@ -108,6 +115,7 @@ def register(server: MCPServer, settings: Settings) -> None:
         """A short note, signed with your token's name, on exactly one of: a work item, a run, a
         check or measurement key. Notes are shared context for whoever comes next - say what you
         found and how you know it, not what others must do."""
+        bound_to(item)
         def ask(db: sqlite3.Connection, me: str) -> dict:
             name = which(db, project)
             run_id = queries.find_run(db, name, run, machine)["id"] if run is not None else None
@@ -118,18 +126,21 @@ def register(server: MCPServer, settings: Settings) -> None:
     async def claim(item: int, minutes: int = 30) -> Answer:
         """Lease an open work item to yourself, so no one else starts it. Renew with heartbeat
         before it expires; release it when you stop."""
+        bound_to(item)
         return await call("work", lambda db, me: {"item": item, "holder": me,
                                                   "expires": work.claim(db, item, me, max(1, min(minutes, 240)))})
 
     @server.tool()
     async def heartbeat(item: int, minutes: int = 30) -> Answer:
         """Extend your own lease on an item."""
+        bound_to(item)
         return await call("work", lambda db, me: {"item": item, "holder": me,
                                                   "expires": work.renew(db, item, me, max(1, min(minutes, 240)))})
 
     @server.tool()
     async def release(item: int, reason: str = "") -> Answer:
         """Give your lease on an item back."""
+        bound_to(item)
         def ask(db: sqlite3.Connection, me: str) -> dict:
             work.release(db, item, me, reason)
             return {"item": item, "released": True}
@@ -148,6 +159,7 @@ def register(server: MCPServer, settings: Settings) -> None:
         the model and harness you are. A result that does not fit is rejected with every reason -
         correct it and submit again. An accepted triage moves the item to 'triaged' and ends
         your lease."""
+        bound_to(item)
         def ask(db: sqlite3.Connection, me: str) -> dict:
             row = db.execute("SELECT project FROM items WHERE id = ?", (item,)).fetchone()
             if row is None:
@@ -157,6 +169,9 @@ def register(server: MCPServer, settings: Settings) -> None:
                                     lambda ref: runs.commit_exists(settings, row["project"], ref))
             if found:
                 raise Refused("the result does not fit - " + "; ".join(found))
+            lease = db.execute("SELECT id, model, harness, auth FROM leases WHERE token_name = ?", (me,)).fetchone()
+            if lease is not None:              # the coordinator knows what it started - self-reports aside
+                model, harness = lease["model"], f"{lease['harness']} ({lease['auth']})"
             return work.submit(db, item, me, skill, loaded["version"], result, model, harness)
         return await call("work", ask)
 
