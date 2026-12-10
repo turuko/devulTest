@@ -82,6 +82,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--project", type=Path, help="the project's folder (default: found upwards)")
     p.set_defaults(handler=_report)
 
+    p = commands.add_parser("serve", help="run the coordinator (needs devultest[coordinator])")
+    p.add_argument("--config", type=Path,
+                   help="the coordinator's config (default /etc/devultest/coordinator.toml)")
+    p.set_defaults(handler=_serve)
+
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
@@ -203,6 +208,17 @@ def _report(args) -> int:
     if not path.is_file():
         raise SetupError(f"{path} does not exist - the run may predate reports")
     print(path.read_text(encoding="utf-8"), end="")
+    return EXIT_CLEAN
+
+
+def _serve(args) -> int:
+    from .coordinator import settings
+    try:
+        from .coordinator import server
+    except ImportError as e:
+        raise SetupError("the coordinator needs its extra: pip install 'devultest[coordinator]' "
+                         f"({e.name} is not installed)") from e
+    server.serve(settings.load(args.config or settings.DEFAULT_PATH))
     return EXIT_CLEAN
 
 

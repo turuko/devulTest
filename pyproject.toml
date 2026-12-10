@@ -12,6 +12,9 @@ dynamic = ["version"]
 [project.scripts]
 devultest = "devultest.cli:main"
 
+[project.optional-dependencies]
+coordinator = ["mcp>=2.3,<3", "uvicorn>=0.31"]
+
 [tool.setuptools.dynamic]
 version = { attr = "devultest.__version__" }
 
