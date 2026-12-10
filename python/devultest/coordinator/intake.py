@@ -40,7 +40,11 @@ def receive(settings: Settings, token: str, body: bytes) -> dict:
         pushed_by = store.check_token(db, token, "push") if token else None
     if pushed_by is None:
         raise Denied("no valid push token")
+    return store_push(settings, body, pushed_by)
 
+
+def store_push(settings: Settings, body: bytes, pushed_by: str) -> dict:
+    """A push already allowed - from /ingest, or a run the coordinator made itself."""
     files = _unpack(body)
     if "run.json" not in files:
         raise Invalid("the push holds no run.json")

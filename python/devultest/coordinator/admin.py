@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import store, work
+from . import runs, store, work
 from .settings import Settings
 
 
@@ -35,6 +35,11 @@ def main(args, settings: Settings) -> int:
                           f"{row['branch'] or '-':<14} exit {row['exit']}   {row['suite_list'] or ''}")
             case "work":
                 _work(db, args)
+            case "queue":
+                for row in runs.recent(db, args.limit):
+                    what = row["run"] or row["reason"] or ""
+                    print(f"  #{row['id']:<4} {row['status']:<11} {row['project']} {row['ref']:<16} "
+                          f"by {row['requested_by']:<12} {row['created']}  {what}")
     return EXIT_CLEAN
 
 

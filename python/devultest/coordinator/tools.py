@@ -1,0 +1,153 @@
+"""The coordinator's MCP tools (76): what an agent reads, notes, claims and starts. Each checks its
+token's scope, then answers from the same functions as the HTTP routes and the CLI."""
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from typing import Any
+
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from starlette.concurrency import run_in_threadpool
+
+from ..errors import Refused
+from . import notes, queries, runs, store, work
+from .settings import Settings
+
+Params = dict[str, str | int | float | bool]
+Answer = dict[str, Any]          # a bare `dict` gets no structured output; this does
+
+
+def register(server: MCPServer, settings: Settings) -> None:
+
+    async def call(scope: str, ask: Callable[[sqlite3.Connection, str], dict]) -> dict:
+        token = get_access_token()
+        if token is None or scope not in token.scopes:
+            raise ToolError(f"this token lacks the '{scope}' scope")
+
+        def answer() -> dict:
+            with store.connect(settings.database) as db:
+                return ask(db, token.client_id)
+        try:
+            return await run_in_threadpool(answer)
+        except (Refused, queries.BadQuery) as e:
+            raise ToolError(str(e)) from e
+
+    def which(db: sqlite3.Connection, project: str | None) -> str:
+        return queries.project_of(db, settings.projects, project)
+
+    @server.tool()
+    async def situation(since: str = "24h", project: str | None = None) -> Answer:
+        """Start here. The latest clean run of each branch on each machine; what fails now and
+        since when; what awaits acceptance; anything that differs between runs of one commit
+        (a finding - the simulation is deterministic); the open work items; what was pushed
+        since. `since`: 90m, 24h, 7d or an ISO time."""
+        return await call("read", lambda db, me: queries.situation(
+            db, which(db, project), queries.since_time(since)))
+
+    @server.tool()
+    async def history(key: str, params: Params | None = None, machine: str | None = None,
+                      branch: str | None = None, source: str | None = None,
+                      include_dirty: bool = False, limit: int = 50, project: str | None = None) -> Answer:
+        """A measurement or a check across runs, oldest first, with its notes. A measurement with
+        several parameter sets is summarised per set unless `params` names one (e.g. {"seed": 77}).
+        A check shows its current streak on each branch and machine. `source`: ci, local or agent.
+        Runs made from uncommitted changes are left out unless `include_dirty`."""
+        return await call("read", lambda db, me: queries.history(
+            db, which(db, project), key, params=params, machine=machine, branch=branch,
+            source=source, dirty=include_dirty, limit=max(1, min(limit, 1000))))
+
+    @server.tool()
+    async def get_run(run: str, machine: str | None = None, project: str | None = None) -> Answer:
+        """One run: where it came from (commit, branch, machine, source, CI link), each suite's
+        status and counts, and its notes. `machine` only when two machines share a run id."""
+        return await call("read", lambda db, me: queries.get_run(db, which(db, project), run, machine))
+
+    @server.tool()
+    async def get_diff(run: str, suite: str | None = None, machine: str | None = None,
+                       project: str | None = None) -> Answer:
+        """What a run changed against its machine's baseline, as the runner judged it: newly
+        failing and fixed checks, moved measurements with before and after, labels changed,
+        renames, keys that appeared or vanished, new warnings."""
+        return await call("read", lambda db, me: queries.get_diff(db, which(db, project), run, suite, machine))
+
+    @server.tool()
+    async def get_failures(run: str, suite: str | None = None, machine: str | None = None,
+                           project: str | None = None) -> Answer:
+        """What failed in a run: suites that did not pass (fail, timeout, crash, setup), every
+        failing check with its detail, and every unexpected error the kit caught."""
+        return await call("read", lambda db, me: queries.get_failures(db, which(db, project), run, suite, machine))
+
+    @server.tool()
+    async def get_log(run: str, suite: str, tail: int = 200, machine: str | None = None,
+                      project: str | None = None) -> Answer:
+        """The last `tail` lines (at most 2000) of a suite's console log in a run - for a crash or
+        timeout that left no checks behind, or a script error's backtrace."""
+        return await call("read", lambda db, me: queries.get_log(
+            db, which(db, project), run, suite, machine, max(1, min(tail, 2000))))
+
+    @server.tool()
+    async def get_work(item: int | None = None, include_ended: bool = False,
+                       project: str | None = None) -> Answer:
+        """Work items. Without `item`: the open ones (with `include_ended`, cleared and closed too).
+        With `item`: what it is, every run it was seen in, and its log with its notes - where
+        work on it starts."""
+        def ask(db: sqlite3.Connection, me: str) -> dict:
+            work.expire_leases(db)
+            if item is not None:
+                return work.show(db, item)
+            return {"items": work.items(db, project=which(db, project),
+                                        statuses=None if include_ended else ("open",))}
+        return await call("read", ask)
+
+    @server.tool()
+    async def add_note(text: str, item: int | None = None, run: str | None = None,
+                       key: str | None = None, machine: str | None = None,
+                       project: str | None = None) -> Answer:
+        """A short note, signed with your token's name, on exactly one of: a work item, a run, a
+        check or measurement key. Notes are shared context for whoever comes next - say what you
+        found and how you know it, not what others must do."""
+        def ask(db: sqlite3.Connection, me: str) -> dict:
+            name = which(db, project)
+            run_id = queries.find_run(db, name, run, machine)["id"] if run is not None else None
+            return notes.add(db, name, me, text, item=item, run_id=run_id, key=key)
+        return await call("note", ask)
+
+    @server.tool()
+    async def claim(item: int, minutes: int = 30) -> Answer:
+        """Lease an open work item to yourself, so no one else starts it. Renew with heartbeat
+        before it expires; release it when you stop."""
+        return await call("work", lambda db, me: {"item": item, "holder": me,
+                                                  "expires": work.claim(db, item, me, max(1, min(minutes, 240)))})
+
+    @server.tool()
+    async def heartbeat(item: int, minutes: int = 30) -> Answer:
+        """Extend your own lease on an item."""
+        return await call("work", lambda db, me: {"item": item, "holder": me,
+                                                  "expires": work.renew(db, item, me, max(1, min(minutes, 240)))})
+
+    @server.tool()
+    async def release(item: int, reason: str = "") -> Answer:
+        """Give your lease on an item back."""
+        def ask(db: sqlite3.Connection, me: str) -> dict:
+            work.release(db, item, me, reason)
+            return {"item": item, "released": True}
+        return await call("work", ask)
+
+    @server.tool()
+    async def start_run(ref: str, suites: list[str] | None = None, params: list[str] | None = None,
+                        project: str | None = None) -> Answer:
+        """Run suites on the coordinator's machine at a branch, tag or commit that exists on
+        GitHub - never uncommitted code. Returns a request id at once; ask run_status for it.
+        No `suites` runs the project's default set; `params` are NAME=VALUE (e.g. "seed=77"),
+        given to every suite. One run at a time; a few may wait."""
+        return await call("run", lambda db, me: runs.request(
+            db, settings, which(db, project), ref, suites or [], params or [], me))
+
+    @server.tool()
+    async def run_status(request: int) -> Answer:
+        """A start_run request: queued (with how many are ahead), running, done (with the run's id
+        - read it with get_run), failed, refused or interrupted (with the reason and the end of
+        its log)."""
+        return await call("read", lambda db, me: runs.status(db, settings, request))

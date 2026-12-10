@@ -71,6 +71,17 @@ SCHEMA = [
         kind TEXT NOT NULL, actor TEXT NOT NULL, run_id INTEGER REFERENCES runs(id), detail TEXT);
     CREATE INDEX item_events_by_item ON item_events (item_id, id);
     """,
+    """
+    CREATE TABLE notes (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, target_kind TEXT NOT NULL, target TEXT NOT NULL,
+        author TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL);
+    CREATE INDEX notes_by_target ON notes (project, target_kind, target);
+    CREATE TABLE requests (
+        id INTEGER PRIMARY KEY, project TEXT NOT NULL, ref TEXT NOT NULL, suites TEXT NOT NULL,
+        params TEXT NOT NULL, requested_by TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL,
+        started TEXT, ended TEXT, commit_sha TEXT, run TEXT, exit INTEGER, reason TEXT);
+    CREATE INDEX requests_by_status ON requests (status, id);
+    """,
 ]
 
 
@@ -119,6 +130,13 @@ def check_token(db: sqlite3.Connection, token: str, scope: str) -> str | None:
     row = db.execute("SELECT name, scopes FROM tokens WHERE hash = ? AND revoked IS NULL",
                      (_hash(token),)).fetchone()
     return row["name"] if row is not None and scope in row["scopes"].split() else None
+
+
+def token_info(db: sqlite3.Connection, token: str) -> tuple[str, list[str]] | None:
+    """A live token's name and scopes - for MCP, where each tool checks its own scope."""
+    row = db.execute("SELECT name, scopes FROM tokens WHERE hash = ? AND revoked IS NULL",
+                     (_hash(token),)).fetchone()
+    return None if row is None else (row["name"], row["scopes"].split())
 
 
 def tokens(db: sqlite3.Connection) -> list[sqlite3.Row]:

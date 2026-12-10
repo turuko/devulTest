@@ -60,6 +60,11 @@ def situation(a: dict) -> str:
 
 
 def history(a: dict) -> str:
+    notes = [f"  note by {n['author']}, {n['created']}: {n['text']}" for n in a.get("notes", [])]
+    return "\n".join([_history(a)] + notes)
+
+
+def _history(a: dict) -> str:
     if a["kind"] == "none":
         out = [f"no run asked for holds a measurement or check called '{a['key']}'"]
         if a["similar"]:

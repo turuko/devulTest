@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.concurrency import run_in_threadpool
@@ -10,7 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .. import __version__
-from . import intake, queries, store
+from . import intake, queries, runs, store, tools
 from .settings import Settings
 
 MAX_PUSH = 32 * 1024 * 1024
@@ -31,8 +34,27 @@ def _need(params, name: str) -> str:
     return value
 
 
+class Tokens:
+    """MCP's token check: the coordinator's own tokens, their scopes as MCP scopes, the token's
+    name as the client - so every note, lease and run is signed by who asked."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        def look() -> tuple[str, list[str]] | None:
+            with store.connect(self.settings.database) as db:
+                return store.token_info(db, token)
+        found = await run_in_threadpool(look)
+        return None if found is None else AccessToken(token=token, client_id=found[0], scopes=found[1])
+
+
 def build(settings: Settings) -> MCPServer:
-    server = MCPServer(name="devultest", version=__version__, instructions=INSTRUCTIONS)
+    server = MCPServer(name="devultest", version=__version__, instructions=INSTRUCTIONS,
+                       token_verifier=Tokens(settings),
+                       auth=AuthSettings(issuer_url=settings.url, resource_server_url=f"{settings.url}/mcp",
+                                         validate_token_resource=False))     # tokens are this server's own
+    tools.register(server, settings)
 
     async def answer(request: Request, ask: Callable) -> JSONResponse:
         """A read route: a live token with the read scope, then the query, in a worker thread."""
@@ -111,7 +133,8 @@ def transport_security(settings: Settings) -> TransportSecuritySettings:
 
 def serve(settings: Settings) -> None:
     import uvicorn
-
+    
+    runs.Worker(settings).start()
     app = build(settings).streamable_http_app(host=settings.host,
                                               transport_security=transport_security(settings))
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")

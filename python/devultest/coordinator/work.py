@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
+from . import notes
 
 BROKEN = ("timeout", "crash", "setup")
 VERDICTS = "('pass', 'fail', 'timeout', 'crash', 'setup')"
@@ -226,7 +227,10 @@ def show(db: sqlite3.Connection, item_id: int) -> dict:
             "runs": [{"run": r["run"], "machine": r["machine"], "branch": r["branch"],
                       "commit": r["short"], "source": r["source"], "ci_attempt": r["ci_attempt"],
                       "started": r["started"], "ci_url": r["ci_url"]} for r in runs],
-            "events": [dict(e) for e in events]}
+            "events": sorted([dict(e) for e in events]
+                             + [{"at": n["created"], "kind": "note", "actor": n["author"], "run": None,
+                                 "detail": n["text"]} for n in notes.on(db, item["project"], "item", item_id)],
+                             key=lambda e: e["at"])}
 
 
 # --- pieces -----------------------------------------------------------------------------------------

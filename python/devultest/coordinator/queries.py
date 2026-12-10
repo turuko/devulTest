@@ -6,9 +6,10 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from .. import baseline
-from . import work
+from . import notes, work
 
 SPAN = re.compile(r"^(\d+)([mhd])$")
 CLEAN = "coalesce(r.dirty, 0) = 0"          # a run made from uncommitted changes is no commit's evidence
@@ -151,7 +152,12 @@ def _unstable(db: sqlite3.Connection, project: str, since: str) -> dict:
 
 # --- a key's history -------------------------------------------------------------------------------
 
-def history(db: sqlite3.Connection, project: str, key: str, *, params: dict | None = None,
+def history(db: sqlite3.Connection, project: str, key: str, **filters) -> dict:
+    """A measurement or a check across runs, with the notes on its key."""
+    return {**_history(db, project, key, **filters), "notes": notes.on(db, project, "key", key)}
+
+
+def _history(db: sqlite3.Connection, project: str, key: str, *, params: dict | None = None,
             machine: str | None = None, branch: str | None = None, source: str | None = None,
             dirty: bool = False, limit: int = 50) -> dict:
     """A measurement (one parameter set, or a summary of every set) or a check, newest `limit` runs."""
@@ -255,6 +261,79 @@ def _check_history(db, key, filters, args, limit) -> dict | None:
     return {"kind": "check", "key": key, "label": rows[0]["label"],
             "streaks": sorted(streaks.values(), key=lambda s: (s["branch"] or "", s["machine"])),
             "rows": [{**_run(r), "ok": bool(r["ok"]), "detail": r["detail"]} for r in reversed(rows)]}
+
+
+# --- one run ---------------------------------------------------------------------------------------
+
+def project_of(db: sqlite3.Connection, known, given: str | None) -> str:
+    """The project asked for - or, when none is named, the only one this coordinator holds."""
+    if given:
+        return given
+    names = sorted({row[0] for row in db.execute("SELECT DISTINCT project FROM runs")} | set(known))
+    if len(names) == 1:
+        return names[0]
+    raise BadQuery("name the project - this coordinator holds "
+                   + (", ".join(names) if names else "none yet"))
+
+
+def find_run(db: sqlite3.Connection, project: str, run: str, machine: str | None = None) -> sqlite3.Row:
+    rows = db.execute("SELECT * FROM runs WHERE project = ? AND run = ?"
+                      + (" AND machine = ?" if machine else ""),
+                      (project, run, machine) if machine else (project, run)).fetchall()
+    if not rows:
+        raise BadQuery(f"no run '{run}' of {project}" + (f" on {machine}" if machine else ""))
+    if len(rows) > 1:
+        raise BadQuery(f"run '{run}' exists on {', '.join(r['machine'] for r in rows)} - name the machine")
+    return rows[0]
+
+
+def get_run(db: sqlite3.Connection, project: str, run: str, machine: str | None = None) -> dict:
+    r = find_run(db, project, run, machine)
+    suites = [{k: row[k] for k in row.keys() if k != "run_id"} for row in db.execute(
+        "SELECT * FROM suites WHERE run_id = ? ORDER BY name", (r["id"],))]
+    return {**_run(r), "project": project, "commit_sha": r["commit_sha"], "godot": r["godot"],
+            "godot_hash": r["godot_hash"], "ended": r["ended"], "pushed": r["pushed"],
+            "pushed_by": r["pushed_by"], "suites": suites, "notes": notes.on(db, project, "run", r["id"])}
+
+
+def get_diff(db: sqlite3.Connection, project: str, run: str, suite: str | None = None,
+             machine: str | None = None) -> dict:
+    r = find_run(db, project, run, machine)
+    rows = db.execute("SELECT * FROM differences WHERE run_id = ?" + (" AND suite = ?" if suite else "")
+                      + " ORDER BY rowid", (r["id"], suite) if suite else (r["id"],)).fetchall()
+    changes = db.execute("SELECT coalesce(sum(changes), 0) + coalesce(sum(newly_failing), 0) FROM suites "
+                         "WHERE run_id = ?" + (" AND name = ?" if suite else ""),
+                         (r["id"], suite) if suite else (r["id"],)).fetchone()[0]
+    return {"run": _run(r), "suite": suite, "differences": [_difference(row) for row in rows],
+            "details_missing": bool(changes) and not rows}
+
+
+def get_failures(db: sqlite3.Connection, project: str, run: str, suite: str | None = None,
+                 machine: str | None = None) -> dict:
+    r = find_run(db, project, run, machine)
+    only, args = (" AND suite = ?", (r["id"], suite)) if suite else ("", (r["id"],))
+    suites = db.execute("SELECT name, status, exit FROM suites WHERE run_id = ? AND status != 'pass'"
+                        + (" AND name = ?" if suite else "") + " ORDER BY name", args).fetchall()
+    checks = db.execute("SELECT suite, grp AS grp, key, label, detail FROM checks WHERE run_id = ? AND ok = 0"
+                        + only + " ORDER BY suite, grp, place", args).fetchall()
+    errors = db.execute("""SELECT suite, grp, type, message, source FROM events WHERE run_id = ?
+                           AND type IN ('error', 'script', 'shader') AND expected = 0""" + only,
+                        args).fetchall()
+    return {"run": _run(r), "suites": [dict(s) for s in suites],
+            "checks": [{**dict(c), "group": c["grp"]} for c in checks],
+            "errors": [{**dict(e), "group": e["grp"]} for e in errors]}
+
+
+def get_log(db: sqlite3.Connection, project: str, run: str, suite: str, machine: str | None = None,
+            tail: int = 200) -> dict:
+    r = find_run(db, project, run, machine)
+    if db.execute("SELECT 1 FROM suites WHERE run_id = ? AND name = ?", (r["id"], suite)).fetchone() is None:
+        raise BadQuery(f"run '{run}' has no suite '{suite}'")
+    path = Path(r["folder"]) / f"{suite}.log"
+    if not path.is_file():
+        raise BadQuery(f"run '{run}' was pushed without {suite}.log")
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return {"run": _run(r), "suite": suite, "lines": len(lines), "tail": lines[-tail:]}
 
 
 # --- pieces ----------------------------------------------------------------------------------------
