@@ -64,7 +64,7 @@ def whole(text: str | None, default: int, top: int = 1000) -> int:
 
 # --- the situation ---------------------------------------------------------------------------------
 
-def situation(db: sqlite3.Connection, project: str, since: str) -> dict:
+def situation(db: sqlite3.Connection, project: str, since: str, blind: notes.Blind | None = None) -> dict:
     total = db.execute("SELECT count(*) FROM runs WHERE project = ?", (project,)).fetchone()[0]
     by_source = {row["source"]: row["n"] for row in db.execute(
         "SELECT source, count(*) AS n FROM runs WHERE project = ? AND pushed >= ? GROUP BY source",
@@ -79,7 +79,7 @@ def situation(db: sqlite3.Connection, project: str, since: str) -> dict:
             WHERE place = 1 ORDER BY branch, machine""", (project,)).fetchall()
     return {"project": project, "since": since, "runs_total": total, "runs_since": by_source,
             "recent": [_run(r) for r in recent], "lines": [_line(db, r) for r in latest],
-            "unstable": _unstable(db, project, since), "work": work.for_situation(db, project, since)}
+            "unstable": _unstable(db, project, since), "work": work.for_situation(db, project, since, blind)}
 
 
 def _line(db: sqlite3.Connection, run: sqlite3.Row) -> dict:

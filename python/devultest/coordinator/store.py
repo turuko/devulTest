@@ -112,6 +112,14 @@ SCHEMA = [
     ALTER TABLE leases ADD COLUMN pass TEXT NOT NULL DEFAULT 'first';
     ALTER TABLE results ADD COLUMN pass TEXT NOT NULL DEFAULT 'first';
     """,
+    """
+    ALTER TABLE items ADD COLUMN check_wanted TEXT;
+    CREATE TABLE comparisons (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id),
+        first_id INTEGER NOT NULL REFERENCES results(id), check_id INTEGER NOT NULL REFERENCES results(id),
+        agreed INTEGER NOT NULL, fields TEXT NOT NULL, created TEXT NOT NULL);
+    CREATE INDEX comparisons_by_item ON comparisons (item_id, id);
+    """,
 ]
 
 

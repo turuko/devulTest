@@ -165,6 +165,9 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--reason", default="")
     w = items.add_parser("reopen", help="reopen a cleared or closed item")
     w.add_argument("id", type=int)
+    w = items.add_parser("check", help="ask for a blind check of a triaged item by another model")
+    w.add_argument("id", type=int)
+    w.add_argument("--reason", default="")
     p.set_defaults(handler=_fleet)
 
     args = parser.parse_args(argv)

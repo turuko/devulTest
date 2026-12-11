@@ -51,7 +51,7 @@ def register(server: MCPServer, settings: Settings) -> None:
         (a finding - the simulation is deterministic); the open work items; what was pushed
         since. `since`: 90m, 24h, 7d or an ISO time."""
         return await call("read", lambda db, me: queries.situation(
-            db, which(db, project), queries.since_time(since)))
+            db, which(db, project), queries.since_time(since), work.blind(db, me)))
 
     @server.tool()
     async def history(key: str, params: Params | None = None, machine: str | None = None,
@@ -146,6 +146,14 @@ def register(server: MCPServer, settings: Settings) -> None:
             work.release(db, item, me, reason)
             return {"item": item, "released": True}
         return await call("work", ask)
+
+    @server.tool()
+    async def cross_check(item: int, reason: str = "") -> Answer:
+        """Ask for an independent, blind check of a triaged item by another model. The fleet
+        starts it within its limits; the two results are then compared field by field and the
+        item becomes 'agreed' or 'disputed'. Say why in `reason`."""
+        bound_to(item)
+        return await call("run", lambda db, me: {"item": item, "check": work.want_check(db, item, me, reason)})
 
     @server.tool()
     async def get_skill(name: str, project: str | None = None) -> Answer:

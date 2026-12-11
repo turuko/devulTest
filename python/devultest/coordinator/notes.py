@@ -21,7 +21,7 @@ class Blind:
     authors: frozenset[str]
 
     def hides(self, note: dict) -> bool:
-        return note["created"] >= self.since or note["author"] in self.authors
+        return note["created"] > self.since or note["author"] in self.authors
     
 
 def add(db: sqlite3.Connection, project: str, author: str, text: str, *, item: int | None = None,

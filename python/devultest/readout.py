@@ -105,8 +105,9 @@ def work_items(items: list[dict]) -> str:
     out = []
     for i in items:
         lease = f"  leased to {i['lease']['holder']} until {i['lease']['expires']}" if i["lease"] else ""
+        wants = "  check wanted" if i.get("check") and i["status"] == "triaged" else ""
         out.append(f"  #{i['id']:<4} {i['status']:<8} {i['suite']:<10} {i['kind']:<8} "
-                   f"{i['runs']} run(s) on {', '.join(i['lines'])}{lease}")
+                   f"{i['runs']} run(s) on {', '.join(i['lines'])}{lease}{wants}")
         out.append(f"        {_keys(i['keys'])}")
     return "\n".join(out)
 
@@ -114,7 +115,10 @@ def work_items(items: list[dict]) -> str:
 def work_item(i: dict) -> str:
     lease = f", leased to {i['lease']['holder']} until {i['lease']['expires']}" if i["lease"] else ""
     out = [f"item #{i['id']} - {i['project']} {i['suite']}, {i['kind']}, {i['status']}{lease}",
-           f"  signature {i['signature']}, created {i['created']}", "  what it is:"]
+           f"  signature {i['signature']}, created {i['created']}"]
+    if i.get("check"):
+        out.append(f"  check wanted: {i['check']}")
+    out.append("  what it is:")
     out += [f"    {k}" for k in i["keys"]]
     out.append("  runs:")
     out += [f"    {r['run']:<26} {r['machine']:<11} {_source(r):<6} {r['branch'] or '-'}"
@@ -132,7 +136,22 @@ def work_item(i: dict) -> str:
             if key in body:
                 out.append(f"    {key}: {body[key]}")
     
+    c = i.get("comparison")
+    if c:
+        out.append(f"  comparison of #{c['first']} (first) and #{c['check']} (check): "
+                   f"{'AGREED' if c['agreed'] else 'DISPUTED'}")
+        for name, f in c["fields"].items():
+            out.append(f"    {name:<15} {'same' if f['agree'] else 'DIFFER':<7} "
+                       f"{_shown(f['first'])}  |  {_shown(f['check'])}")
     return "\n".join(out)
+
+
+def _shown(value) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, list):
+        return ", ".join(value) or "-"
+    return str(value)
 
 
 def _keys(keys: list[str], shown: int = 4) -> str:

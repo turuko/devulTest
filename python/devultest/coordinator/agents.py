@@ -122,12 +122,27 @@ def tick(settings: Settings) -> list[dict]:
                  AND (SELECT count(*) FROM leases l WHERE l.item_id = i.id AND l.status != 'done'
                       AND l.started >= ?) < 2
                ORDER BY i.id""", (settled, day_ago))]
+        checks = [row["id"] for row in db.execute(           # second, blind passes (125) - after first ones
+            """SELECT i.id FROM items i WHERE i.status = 'triaged' AND i.check_wanted IS NOT NULL
+                 AND i.lease_holder IS NULL
+                 AND (SELECT count(*) FROM leases l WHERE l.item_id = i.id AND l.status != 'done'
+                      AND l.started >= ?) < 2
+               ORDER BY i.id""", (day_ago,))]
     started = []
     for item in items:
         with store.connect(settings.database) as db:
             profile = pick(db, settings)
         if profile is None:
             break
+        try:
+            started.append(launch(settings, item, profile.name, "dispatcher"))
+        except Refused:
+            traceback.print_exc()
+    for item in checks:
+        with store.connect(settings.database) as db:
+            profile = pick(db, settings, check_of=item)
+        if profile is None:                    # each item has its own models to avoid
+            continue
         try:
             started.append(launch(settings, item, profile.name, "dispatcher"))
         except Refused:

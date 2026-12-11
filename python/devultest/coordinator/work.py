@@ -10,12 +10,12 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
-from . import notes, store
+from . import crosscheck, notes, store
 
 BROKEN = ("timeout", "crash", "setup")
 VERDICTS = "('pass', 'fail', 'timeout', 'crash', 'setup')"
 LEASE_MINUTES = 30
-LIVE = ("open", "triaged", "checking")   # still raised somewhere: clears, takes runs, shows as work
+LIVE = ("open", "triaged", "checking", "agreed", "disputed")   # still raised somewhere: clears, takes runs, shows as work
 AFTER = {"triage": "triaged"}         # the status a skill's accepted result moves an item to
 BACK = "CASE status WHEN 'checking' THEN 'triaged' ELSE status END"   # a check pass that ends unfinished
 
@@ -201,12 +201,40 @@ def submit(db: sqlite3.Connection, item_id: int, holder: str, skill: str, versio
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (item_id, skill, version, holder, model, harness, json.dumps(result, sort_keys=True), now, which)))
     status = AFTER.get(skill, current) if current in ("open", "checking") else current
-    db.execute("""UPDATE items SET status = ?, lease_holder = NULL, lease_expires = NULL, updated = ?
-                  WHERE id = ?""", (status, now, item_id))
     headline = result.get("classification") or ""
     _event(db, item_id, now, "result", holder,
            detail=f"{skill} #{result_id}" + (" (check)" if which == "check" else "") + (f": {headline}" if headline else ""))
+    if skill == crosscheck.SKILL and which == "first" and status == "triaged":
+        reason = crosscheck.wanted(db, _get(db, item_id), result)       # decided once, as it arrives (125)
+        db.execute("UPDATE items SET check_wanted = ? WHERE id = ?", (reason, item_id))
+        _event(db, item_id, now, "check", "coordinator", detail=f"wanted: {reason}" if reason else "not wanted")
+    elif skill == crosscheck.SKILL and which == "check":
+        first = db.execute("""SELECT id FROM results WHERE item_id = ? AND pass = 'first' AND id < ?
+                              ORDER BY id DESC LIMIT 1""", (item_id, result_id)).fetchone()
+        if first is not None:                                             # reconciled by fields (124)
+            compared = crosscheck.record(db, item_id, first["id"], result_id)
+            if current == "checking":
+                status = "agreed" if compared["agreed"] else "disputed"
+            _event(db, item_id, now, "agreed" if compared["agreed"] else "disputed", "coordinator",
+                   detail=f"#{first['id']} and #{result_id}" + (f" differ on {', '.join(compared['differ'])}"
+                                                                if compared["differ"] else ""))
+    db.execute("""UPDATE items SET status = ?, lease_holder = NULL, lease_expires = NULL, updated = ?
+                  WHERE id = ?""", (status, now, item_id))
     return {"result": result_id, "item": item_id, "status": status, "pass": which, "skill_version": version}
+
+
+def want_check(db: sqlite3.Connection, item_id: int, actor: str, reason: str = "") -> str:
+    """Asks for a check of a triaged item; the dispatcher starts it within the fleet's limits."""
+    item = _get(db, item_id)
+    if item["status"] != "triaged":
+        raise Refused(f"item #{item_id} is {item['status']} - only a triaged item can be checked")
+    if item["check_wanted"]:
+        raise Refused(f"item #{item_id} already wants a check: {item['check_wanted']}")
+    why = f"asked by {actor}" + (f": {reason.strip()}" if reason.strip() else "")
+    now = _iso(_now())
+    db.execute("UPDATE items SET check_wanted = ?, updated = ? WHERE id = ?", (why, now, item_id))
+    _event(db, item_id, now, "check", actor, detail=f"wanted: {why}")
+    return why
 
 
 def reopen(db: sqlite3.Connection, item_id: int, actor: str) -> None:
@@ -220,7 +248,7 @@ def reopen(db: sqlite3.Connection, item_id: int, actor: str) -> None:
 # --- reading ----------------------------------------------------------------------------------------
 
 def items(db: sqlite3.Connection, *, project: str | None = None,
-          statuses: tuple[str, ...] | None = ("open",), since: str | None = None) -> list[dict]:
+          statuses: tuple[str, ...] | None = ("open",), since: str | None = None, blind: notes.Blind | None = None) -> list[dict]:
     where, args = ["1 = 1"], []
     if project:
         where.append("i.project = ?")
@@ -237,12 +265,12 @@ def items(db: sqlite3.Connection, *, project: str | None = None,
             FROM items i LEFT JOIN item_runs ir ON ir.item_id = i.id
             WHERE {' AND '.join(where)} GROUP BY i.id ORDER BY i.id""", args).fetchall()
     now = _iso(_now())
-    return [{**_item(row, now), "runs": row["runs"], "last_seen": row["last_seen"],
+    return [{**_item(row, now, blind), "runs": row["runs"], "last_seen": row["last_seen"],
              "lines": sorted(line for line in json.loads(row["lines"]) if line)} for row in rows]
 
 
-def for_situation(db: sqlite3.Connection, project: str, since: str) -> dict:
-    return {"open": items(db, project=project, statuses=LIVE),
+def for_situation(db: sqlite3.Connection, project: str, since: str, blind: notes.Blind | None = None) -> dict:
+    return {"open": items(db, project=project, statuses=LIVE, blind=blind),
             "ended": items(db, project=project, statuses=("cleared", "closed"), since=since)}
 
 
@@ -256,8 +284,8 @@ def show(db: sqlite3.Connection, item_id: int, blind: notes.Blind | None = None)
                            LEFT JOIN runs r ON r.id = e.run_id WHERE e.item_id = ? ORDER BY e.id""",
                         (item_id,)).fetchall()
     if blind is not None:
-        events = [e for e in events if e["kind"] != "result" and e["at"] < blind.since]
-    shown = {**_item(item, _iso(_now())),
+        events = [e for e in events if e["kind"] != "result" and e["at"] <= blind.since]
+    shown = {**_item(item, _iso(_now()), blind),
             "runs": [{"run": r["run"], "machine": r["machine"], "branch": r["branch"],
                       "commit": r["short"], "source": r["source"], "ci_attempt": r["ci_attempt"],
                       "started": r["started"], "ci_url": r["ci_url"]} for r in runs],
@@ -268,7 +296,8 @@ def show(db: sqlite3.Connection, item_id: int, blind: notes.Blind | None = None)
             "results": [{"result": r["id"], "skill": r["skill"], "skill_version": r["skill_version"],
                          "pass": r["pass"], "author": r["author"], "model": r["model"], "harness": r["harness"],
                          "created": r["created"], "result_body": json.loads(r["result"])}
-                        for r in db.execute("SELECT * FROM results WHERE item_id = ? ORDER BY id", (item_id,))]}
+                        for r in db.execute("SELECT * FROM results WHERE item_id = ? ORDER BY id", (item_id,))],
+            "comparison": crosscheck.latest(db, item_id) if blind is None else None}
     if blind is not None:
         shown["results"] = []
         shown["hidden"] = ("You are the check pass: another agent's result on this item, and what was noted "
@@ -298,11 +327,15 @@ def blind(db: sqlite3.Connection, holder: str) -> notes.Blind | None:
 
 # --- pieces -----------------------------------------------------------------------------------------
 
-def _item(row: sqlite3.Row, now: str) -> dict:
+def _item(row: sqlite3.Row, now: str, blind: notes.Blind | None = None) -> dict:
+    """An item as it is listed. Why a check is wanted says something of the first result, so a
+    check pass does not see it on its own item."""
     live = row["lease_expires"] is not None and row["lease_expires"] > now
+    hidden = blind is not None and blind.item == row["id"]
     return {"id": row["id"], "project": row["project"], "suite": row["suite"], "kind": row["kind"],
             "status": row["status"], "signature": row["signature"], "keys": json.loads(row["keys"]),
             "created": row["created"], "updated": row["updated"],
+            "check": None if hidden else row["check_wanted"],
             "lease": {"holder": row["lease_holder"], "expires": row["lease_expires"]} if live else None}
 
 

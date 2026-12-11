@@ -102,3 +102,5 @@ def _work(db, args) -> None:
         case "reopen":
             work.reopen(db, args.id, "fleet")
             print(f"item #{args.id} reopened")
+        case "check":
+            print(f"item #{args.id} wants a check: {work.want_check(db, args.id, 'fleet', args.reason)}")
