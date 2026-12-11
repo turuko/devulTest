@@ -152,9 +152,9 @@ def _unstable(db: sqlite3.Connection, project: str, since: str) -> dict:
 
 # --- a key's history -------------------------------------------------------------------------------
 
-def history(db: sqlite3.Connection, project: str, key: str, **filters) -> dict:
+def history(db: sqlite3.Connection, project: str, key: str, blind: notes.Blind | None = None, **filters) -> dict:
     """A measurement or a check across runs, with the notes on its key."""
-    return {**_history(db, project, key, **filters), "notes": notes.on(db, project, "key", key)}
+    return {**_history(db, project, key, **filters), "notes": notes.on(db, project, "key", key, blind)}
 
 
 def _history(db: sqlite3.Connection, project: str, key: str, *, params: dict | None = None,
@@ -287,13 +287,14 @@ def find_run(db: sqlite3.Connection, project: str, run: str, machine: str | None
     return rows[0]
 
 
-def get_run(db: sqlite3.Connection, project: str, run: str, machine: str | None = None) -> dict:
+def get_run(db: sqlite3.Connection, project: str, run: str, machine: str | None = None,
+            blind: notes.Blind | None = None) -> dict:
     r = find_run(db, project, run, machine)
     suites = [{k: row[k] for k in row.keys() if k != "run_id"} for row in db.execute(
         "SELECT * FROM suites WHERE run_id = ? ORDER BY name", (r["id"],))]
     return {**_run(r), "project": project, "commit_sha": r["commit_sha"], "godot": r["godot"],
             "godot_hash": r["godot_hash"], "ended": r["ended"], "pushed": r["pushed"],
-            "pushed_by": r["pushed_by"], "suites": suites, "notes": notes.on(db, project, "run", r["id"])}
+            "pushed_by": r["pushed_by"], "suites": suites, "notes": notes.on(db, project, "run", r["id"], blind)}
 
 
 def get_diff(db: sqlite3.Connection, project: str, run: str, suite: str | None = None,

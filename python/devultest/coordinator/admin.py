@@ -46,7 +46,7 @@ def main(args, settings: Settings) -> int:
                           f"{'enabled' if profile.enabled else 'disabled'}{' - ON FALLBACK' if fallback else ''}")
                 for row in agents.recent(db, args.limit):
                     cost = f"${row['cost_usd']:.2f}" if row["cost_usd"] is not None else "-"
-                    print(f"  lease {row['id']:<4} item #{row['item_id']:<4} {row['profile']:<16} {row['status']:<8} "
+                    print(f"  lease {row['id']:<4} item #{row['item_id']:<4} {row['pass']:<5} {row['profile']:<16} {row['status']:<8} "
                           f"{cost:>7} {row['started']}  {row['reason'] or ''}")
             case "drain":
                 agents.set_state(db, "drained", "1")

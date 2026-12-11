@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..config import _read_toml, _Table
 from ..errors import SetupError
+from .harnesses import HARNESSES
 
 import re
 
@@ -33,11 +34,12 @@ class GitHubSettings:
 
 @dataclass(frozen=True)
 class Profile:
+    """What runs and how it pays - not a job: any profile takes any work, in the order the config
+    lists them (127)."""
     name: str
-    harness: str                  # "claude-code" - the one harness so far
-    model: str
+    harness: str                  # an adapter in harnesses.py - "claude-code" so far
+    model: str                    # name a model the same way in every profile: a check pass needs a different one
     auth: str                     # "api-key" (the Console's credits) or "subscription" (the fallback)
-    roles: tuple[str, ...]
     concurrent: int
     time_minutes: int
     budget_usd: float | None      # per run, for api-key profiles
@@ -121,13 +123,13 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
         auth = t.string("auth")
         budget = t.number("budget_usd", 0.0)
         profile = Profile(name, t.string("harness", "claude-code"), t.string("model"), auth,
-                          t.strings("roles", ("triage",)), t.whole("concurrent", 1), t.whole("time_minutes", 20),
+                          t.whole("concurrent", 1), t.whole("time_minutes", 20),
                           budget or None, t.whole("max_turns", 60), t.string("fallback_for", "") or None,
                           t.boolean("enabled", True))
         t.done()
         where = f"{path}: [profiles.{name}]"
-        if profile.harness != "claude-code":
-            raise SetupError(f"{where}: harness '{profile.harness}' - only claude-code is supported")
+        if profile.harness not in HARNESSES:
+            raise SetupError(f"{where}: harness '{profile.harness}' - one of {', '.join(HARNESSES)}")
         if auth == "api-key" and (profile.budget_usd is None or fleet.api_key_file is None):
             raise SetupError(f"{where}: an api-key profile needs budget_usd, and [fleet] api_key_file")
         if auth == "subscription" and fleet.oauth_token_file is None:

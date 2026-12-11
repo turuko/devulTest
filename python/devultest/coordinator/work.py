@@ -15,8 +15,9 @@ from . import notes, store
 BROKEN = ("timeout", "crash", "setup")
 VERDICTS = "('pass', 'fail', 'timeout', 'crash', 'setup')"
 LEASE_MINUTES = 30
-LIVE = ("open", "triaged")            # still raised somewhere: clears, takes runs, shows as work
+LIVE = ("open", "triaged", "checking")   # still raised somewhere: clears, takes runs, shows as work
 AFTER = {"triage": "triaged"}         # the status a skill's accepted result moves an item to
+BACK = "CASE status WHEN 'checking' THEN 'triaged' ELSE status END"   # a check pass that ends unfinished
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -93,9 +94,9 @@ def _clear(db: sqlite3.Connection, run: sqlite3.Row, raised: dict, now: str) -> 
         f"SELECT name FROM suites WHERE run_id = ? AND status IN {VERDICTS}", (run["id"],))}
     signatures = {r["signature"] for r in raised.values()}
     candidates = db.execute(
-        """SELECT DISTINCT i.* FROM items i JOIN item_runs ir ON ir.item_id = i.id
-           WHERE i.project = ? AND i.status IN ('open', 'triaged') AND ir.branch IS ? AND ir.machine = ?""",
-        (run["project"], run["branch"], run["machine"])).fetchall()
+        f"""SELECT DISTINCT i.* FROM items i JOIN item_runs ir ON ir.item_id = i.id
+           WHERE i.project = ? AND i.status IN ({', '.join('?' * len(LIVE))}) AND ir.branch IS ? AND ir.machine = ?""",
+        (run["project"], *LIVE, run["branch"], run["machine"])).fetchall()
     actions = []
     for item in candidates:
         if item["suite"] not in ran or item["signature"] in signatures:
@@ -130,24 +131,29 @@ def expire_leases(db: sqlite3.Connection, now: str | None = None) -> int:
     now = now or _iso(_now())
     rows = db.execute("SELECT id, lease_holder FROM items WHERE lease_expires <= ?", (now,)).fetchall()
     for row in rows:
-        db.execute("UPDATE items SET lease_holder = NULL, lease_expires = NULL WHERE id = ?", (row["id"],))
+        db.execute(f"UPDATE items SET lease_holder = NULL, lease_expires = NULL, status = {BACK} WHERE id = ?",
+                   (row["id"],))
         _event(db, row["id"], now, "expired", row["lease_holder"])
     return len(rows)
 
 
-def claim(db: sqlite3.Connection, item_id: int, holder: str, minutes: int = LEASE_MINUTES) -> str:
-    """Leases an open item to one holder; the lease's expiry."""
+def claim(db: sqlite3.Connection, item_id: int, holder: str, minutes: int = LEASE_MINUTES,
+          check: bool = False) -> str:
+    """Leases an open item to one holder - or, for a check pass, a triaged one, which is 'checking'
+    until the check ends (123). The lease's expiry."""
     now = _now()
     expire_leases(db, _iso(now))
     item = _get(db, item_id)
-    if item["status"] != "open":
-        raise Refused(f"item #{item_id} is {item['status']} - only an open item can be claimed")
+    wanted = "triaged" if check else "open"
+    if item["status"] != wanted:
+        raise Refused(f"item #{item_id} is {item['status']} - only {'a triaged' if check else 'an open'} item "
+                      f"can be claimed{' for a check' if check else ''}")
     if item["lease_holder"]:
         raise Refused(f"item #{item_id} is leased to {item['lease_holder']} until {item['lease_expires']}")
     expires = _iso(now + timedelta(minutes=minutes))
-    db.execute("UPDATE items SET lease_holder = ?, lease_expires = ? WHERE id = ?",
-               (holder, expires, item_id))
-    _event(db, item_id, _iso(now), "claimed", holder, detail=f"until {expires}")
+    db.execute("UPDATE items SET lease_holder = ?, lease_expires = ?, status = ? WHERE id = ?",
+               (holder, expires, "checking" if check else item["status"], item_id))
+    _event(db, item_id, _iso(now), "claimed", holder, detail=f"{'to check, ' if check else ''}until {expires}")
     return expires
 
 
@@ -165,7 +171,8 @@ def release(db: sqlite3.Connection, item_id: int, holder: str, reason: str = "")
     now = _iso(_now())
     expire_leases(db, now)
     _held_by(db, item_id, holder)
-    db.execute("UPDATE items SET lease_holder = NULL, lease_expires = NULL WHERE id = ?", (item_id,))
+    db.execute(f"UPDATE items SET lease_holder = NULL, lease_expires = NULL, status = {BACK} WHERE id = ?",
+               (item_id,))
     _event(db, item_id, now, "released", holder, detail=reason)
 
 
@@ -182,20 +189,24 @@ def close(db: sqlite3.Connection, item_id: int, actor: str, reason: str = "") ->
 def submit(db: sqlite3.Connection, item_id: int, holder: str, skill: str, version: str, result: dict,
            model: str | None, harness: str | None) -> dict:
     """A result, already checked against its skill, from the item's lease holder: kept with its
-    provenance; the item moves on (a triage to 'triaged') and the lease ends."""
+    provenance and its pass - a check if the item was being checked; the item moves on (a triage to
+    'triaged', unless runs cleared it meanwhile) and the lease ends."""
     now = _iso(_now())
     expire_leases(db, now)
     _held_by(db, item_id, holder)
+    current = _get(db, item_id)["status"]
+    which = "check" if current == "checking" else "first"
     result_id = store.inserted(db.execute(
-        """INSERT INTO results (item_id, skill, skill_version, author, model, harness, result, created)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (item_id, skill, version, holder, model, harness, json.dumps(result, sort_keys=True), now)))
-    status = AFTER.get(skill, _get(db, item_id)["status"])
+        """INSERT INTO results (item_id, skill, skill_version, author, model, harness, result, created, pass)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (item_id, skill, version, holder, model, harness, json.dumps(result, sort_keys=True), now, which)))
+    status = AFTER.get(skill, current) if current in ("open", "checking") else current
     db.execute("""UPDATE items SET status = ?, lease_holder = NULL, lease_expires = NULL, updated = ?
                   WHERE id = ?""", (status, now, item_id))
     headline = result.get("classification") or ""
-    _event(db, item_id, now, "result", holder, detail=f"{skill} #{result_id}" + (f": {headline}" if headline else ""))
-    return {"result": result_id, "item": item_id, "status": status, "skill_version": version}
+    _event(db, item_id, now, "result", holder,
+           detail=f"{skill} #{result_id}" + (" (check)" if which == "check" else "") + (f": {headline}" if headline else ""))
+    return {"result": result_id, "item": item_id, "status": status, "pass": which, "skill_version": version}
 
 
 def reopen(db: sqlite3.Connection, item_id: int, actor: str) -> None:
@@ -235,26 +246,54 @@ def for_situation(db: sqlite3.Connection, project: str, since: str) -> dict:
             "ended": items(db, project=project, statuses=("cleared", "closed"), since=since)}
 
 
-def show(db: sqlite3.Connection, item_id: int) -> dict:
-    """One item: what it is, every run it was seen in, and its log - where an agent starts (63)."""
+def show(db: sqlite3.Connection, item_id: int, blind: notes.Blind | None = None) -> dict:
+    """One item: what it is, every run it was seen in, and its log - where an agent starts (63).
+    Blind, for a check pass: no results, and the log only as it stood when the first pass began."""
     item = _get(db, item_id)
     runs = db.execute("""SELECT r.* FROM item_runs ir JOIN runs r ON r.id = ir.run_id
                          WHERE ir.item_id = ? ORDER BY r.started, r.id""", (item_id,)).fetchall()
     events = db.execute("""SELECT e.at, e.kind, e.actor, e.detail, r.run AS run FROM item_events e
                            LEFT JOIN runs r ON r.id = e.run_id WHERE e.item_id = ? ORDER BY e.id""",
                         (item_id,)).fetchall()
-    return {**_item(item, _iso(_now())),
+    if blind is not None:
+        events = [e for e in events if e["kind"] != "result" and e["at"] < blind.since]
+    shown = {**_item(item, _iso(_now())),
             "runs": [{"run": r["run"], "machine": r["machine"], "branch": r["branch"],
                       "commit": r["short"], "source": r["source"], "ci_attempt": r["ci_attempt"],
                       "started": r["started"], "ci_url": r["ci_url"]} for r in runs],
             "events": sorted([dict(e) for e in events]
                              + [{"at": n["created"], "kind": "note", "actor": n["author"], "run": None,
-                                 "detail": n["text"]} for n in notes.on(db, item["project"], "item", item_id)],
+                                 "detail": n["text"]} for n in notes.on(db, item["project"], "item", item_id, blind)],
                              key=lambda e: e["at"]),
             "results": [{"result": r["id"], "skill": r["skill"], "skill_version": r["skill_version"],
-                         "author": r["author"], "model": r["model"], "harness": r["harness"],
+                         "pass": r["pass"], "author": r["author"], "model": r["model"], "harness": r["harness"],
                          "created": r["created"], "result_body": json.loads(r["result"])}
                         for r in db.execute("SELECT * FROM results WHERE item_id = ? ORDER BY id", (item_id,))]}
+    if blind is not None:
+        shown["results"] = []
+        shown["hidden"] = ("You are the check pass: another agent's result on this item, and what was noted "
+                           "after its pass began, stay hidden until you submit yours.")
+    return shown
+
+
+def blind(db: sqlite3.Connection, holder: str) -> notes.Blind | None:
+    """What the holder may not see, if it is a check pass's lease - else None (123)."""
+    lease = db.execute("SELECT item_id, pass FROM leases WHERE token_name = ?", (holder,)).fetchone()
+    if lease is None or lease["pass"] != "check":
+        return None
+    item_id = lease["item_id"]
+    first = db.execute("""SELECT author, created FROM results WHERE item_id = ? AND pass = 'first'
+                          ORDER BY id DESC LIMIT 1""", (item_id,)).fetchone()
+    since = first["created"] if first else _iso(_now())
+    if first is not None:
+        claimed = db.execute("""SELECT max(at) FROM item_events WHERE item_id = ? AND kind = 'claimed'
+                                AND actor = ? AND at <= ?""", (item_id, first["author"], first["created"])).fetchone()[0]
+        since = claimed or since
+    authors = {r[0] for r in db.execute("SELECT author FROM results WHERE item_id = ?", (item_id,))}
+    authors |= {r[0] for r in db.execute("SELECT token_name FROM leases WHERE item_id = ? AND token_name IS NOT NULL",
+                                         (item_id,))}
+    authors.discard(holder)
+    return notes.Blind(item_id, since, frozenset(authors))
 
 
 # --- pieces -----------------------------------------------------------------------------------------

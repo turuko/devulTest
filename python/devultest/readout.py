@@ -125,7 +125,8 @@ def work_item(i: dict) -> str:
     
     for r in i.get("results", []):
         body = r["result_body"]
-        out.append(f"  result #{r['result']} - {r['skill']} {r['skill_version']} by {r['author']}"
+        out.append(f"  result #{r['result']} - {r['skill']}{' (check)' if r.get('pass') == 'check' else ''} "
+                   f"{r['skill_version']} by {r['author']}"
                    f" ({r['model'] or 'model not given'}, {r['harness'] or 'harness not given'}), {r['created']}")
         for key in ("classification", "confidence", "recommendation", "summary"):
             if key in body:

@@ -4,11 +4,25 @@ from __future__ import annotations
 
 import sqlite3
 
+from dataclasses import dataclass
 from ..errors import Refused
 from . import store
 
 MAX_TEXT = 4000
 
+
+@dataclass(frozen=True)
+class Blind:
+    """What a check pass may not see (123): the item as its first pass found it. Notes made since
+    that pass claimed it, and notes by any earlier agent on the item, wherever they are - on the
+    item, a run or a key. Results, and the result lines of the item's log, are left out by work.show."""
+    item: int
+    since: str
+    authors: frozenset[str]
+
+    def hides(self, note: dict) -> bool:
+        return note["created"] >= self.since or note["author"] in self.authors
+    
 
 def add(db: sqlite3.Connection, project: str, author: str, text: str, *, item: int | None = None,
         run_id: int | None = None, key: str | None = None) -> dict:
@@ -38,7 +52,8 @@ def add(db: sqlite3.Connection, project: str, author: str, text: str, *, item: i
     return {"note": note_id, "on": kind, "target": value, "author": author, "created": created}
 
 
-def on(db: sqlite3.Connection, project: str, kind: str, target: object) -> list[dict]:
-    return [dict(row) for row in db.execute(
+def on(db: sqlite3.Connection, project: str, kind: str, target: object, blind: Blind | None = None) -> list[dict]:
+    found = [dict(row) for row in db.execute(
         """SELECT id, author, text, created FROM notes WHERE project = ? AND target_kind = ? AND target = ?
            ORDER BY id""", (project, kind, str(target)))]
+    return [n for n in found if blind is None or not blind.hides(n)]

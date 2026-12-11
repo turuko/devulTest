@@ -62,14 +62,15 @@ def register(server: MCPServer, settings: Settings) -> None:
         A check shows its current streak on each branch and machine. `source`: ci, local or agent.
         Runs made from uncommitted changes are left out unless `include_dirty`."""
         return await call("read", lambda db, me: queries.history(
-            db, which(db, project), key, params=params, machine=machine, branch=branch,
+            db, which(db, project), key, blind=work.blind(db, me), params=params, machine=machine, branch=branch,
             source=source, dirty=include_dirty, limit=max(1, min(limit, 1000))))
 
     @server.tool()
     async def get_run(run: str, machine: str | None = None, project: str | None = None) -> Answer:
         """One run: where it came from (commit, branch, machine, source, CI link), each suite's
         status and counts, and its notes. `machine` only when two machines share a run id."""
-        return await call("read", lambda db, me: queries.get_run(db, which(db, project), run, machine))
+        return await call("read", lambda db, me: queries.get_run(db, which(db, project), run, machine,
+                                                                 work.blind(db, me)))
 
     @server.tool()
     async def get_diff(run: str, suite: str | None = None, machine: str | None = None,
@@ -103,7 +104,7 @@ def register(server: MCPServer, settings: Settings) -> None:
         def ask(db: sqlite3.Connection, me: str) -> dict:
             work.expire_leases(db)
             if item is not None:
-                return work.show(db, item)
+                return work.show(db, item, work.blind(db, me))
             return {"items": work.items(db, project=which(db, project),
                                         statuses=None if include_ended else work.LIVE)}
         return await call("read", ask)

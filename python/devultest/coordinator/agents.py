@@ -7,7 +7,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -17,14 +16,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import Refused
-from . import runs, skills, store, work
+from . import harnesses, runs, skills, store, work
 from .settings import Profile, Settings
 
 UNIT = "devultest-agent@{}.service"
 SYSTEMCTL = ["systemctl"]                 # the test replaces it
 TICK = 30                                 # seconds between the dispatcher's passes
-DISALLOWED = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]
-CREDIT = re.compile(r"credit balance|insufficient (?:credit|funds)|billing", re.I)
 LIVE = ("starting", "running")
 
 
@@ -62,17 +59,27 @@ def spent_today(db) -> float:
                          WHERE auth = 'api-key' AND started >= ?""", (midnight,)).fetchone()[0]
 
 
-def pick(db, settings: Settings, role: str) -> Profile | None:
-    """The first enabled primary profile for the role with room - or its fallback, once the primary
-    has run out of credits."""
+def answered(db, item_id: int) -> set[str]:
+    """The models that have a result on the item - a check pass needs another (123)."""
+    return {r[0] for r in db.execute("SELECT model FROM results WHERE item_id = ? AND model IS NOT NULL",
+                                     (item_id,))}
+
+
+def pick(db, settings: Settings, check_of: int | None = None) -> Profile | None:
+    """In the config's order, the first enabled primary profile with room - or its fallback, once
+    the primary has run out of credits (127). For a check of an item, only a model that has not
+    answered on it."""
+    taken = answered(db, check_of) if check_of is not None else set()
     for profile in settings.profiles.values():
-        if not profile.enabled or profile.fallback_for or role not in profile.roles:
+        if not profile.enabled or profile.fallback_for:
             continue
         if get_state(db, f"fallback:{profile.name}") == "1":
             profile = next((f for f in settings.profiles.values() if f.fallback_for == profile.name and f.enabled),
                            None)
             if profile is None:
                 continue
+        if profile.model in taken:
+            continue
         running = db.execute("SELECT count(*) FROM leases WHERE profile = ? AND status IN ('starting', 'running')",
                              (profile.name,)).fetchone()[0]
         if running < profile.concurrent:
@@ -118,7 +125,7 @@ def tick(settings: Settings) -> list[dict]:
     started = []
     for item in items:
         with store.connect(settings.database) as db:
-            profile = pick(db, settings, "triage")
+            profile = pick(db, settings)
         if profile is None:
             break
         try:
@@ -131,6 +138,7 @@ def tick(settings: Settings) -> list[dict]:
 # --- one lease --------------------------------------------------------------------------------------
 
 def launch(settings: Settings, item_id: int, profile_name: str, started_by: str) -> dict:
+    """An agent for an item: its first pass if the item is open, a check pass if it is triaged."""
     profile = settings.profiles.get(profile_name)
     if profile is None or not profile.enabled:
         raise Refused(f"no enabled profile called '{profile_name}'")
@@ -138,41 +146,46 @@ def launch(settings: Settings, item_id: int, profile_name: str, started_by: str)
         if profile.auth == "api-key" and spent_today(db) >= settings.fleet.daily_usd:
             raise Refused(f"today's spend has reached the cap of ${settings.fleet.daily_usd:.2f}")
         item = work._get(db, item_id)
-        if item["status"] != "open":
-            raise Refused(f"item #{item_id} is {item['status']} - only an open item gets an agent")
+        if item["status"] not in ("open", "triaged"):
+            raise Refused(f"item #{item_id} is {item['status']} - an open item gets a first pass, a triaged one a check")
+        which = "check" if item["status"] == "triaged" else "first"
+        if which == "check" and profile.model in answered(db, item_id):
+            raise Refused(f"{profile.model} has already answered on item #{item_id} - a check needs another model")
         latest = db.execute("""SELECT r.commit_sha FROM item_runs ir JOIN runs r ON r.id = ir.run_id
                                WHERE ir.item_id = ? ORDER BY r.started DESC, r.id DESC LIMIT 1""",
                             (item_id,)).fetchone()
         lease_id = store.inserted(db.execute(
-            """INSERT INTO leases (project, item_id, profile, model, harness, auth, status, started, started_by)
-               VALUES (?, ?, ?, ?, ?, ?, 'starting', ?, ?)""",
+            """INSERT INTO leases (project, item_id, profile, model, harness, auth, status, started, started_by, pass)
+               VALUES (?, ?, ?, ?, ?, ?, 'starting', ?, ?, ?)""",
             (item["project"], item_id, profile.name, profile.model, profile.harness, profile.auth,
-             store.now(), started_by)))
+             store.now(), started_by, which)))
         name = f"lease-{lease_id}"
         token = store.add_token(db, name, ["read", "note", "work", "run"], item=item_id)
         db.execute("UPDATE leases SET token_name = ? WHERE id = ?", (name, lease_id))
-        work.claim(db, item_id, name, profile.time_minutes + 10)
+        work.claim(db, item_id, name, profile.time_minutes + 10, check=which == "check")
     try:
-        _prepare(settings, lease_id, item, profile, latest["commit_sha"] if latest else None, token)
+        _prepare(settings, lease_id, item, profile, latest["commit_sha"] if latest else None, token, which)
         _systemctl("start", "--no-block", UNIT.format(lease_id))
         with store.connect(settings.database) as db:
             db.execute("UPDATE leases SET status = 'running' WHERE id = ?", (lease_id,))
     except Exception as e:
         close(settings, lease_id, status="failed", reason=f"could not start: {type(e).__name__}: {e}")
         raise Refused(f"lease {lease_id} could not start: {e}") from e
-    return {"lease": lease_id, "item": item_id, "profile": profile.name, "model": profile.model}
+    return {"lease": lease_id, "item": item_id, "pass": which, "profile": profile.name, "model": profile.model}
 
 
-def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: str | None, token: str) -> None:
+def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: str | None, token: str,
+             which: str = "first") -> None:
     """The lease's folder: the worktree it reads, its private spec, MCP config and credentials, and
-    the directories its harness writes. Files the agent must read are group devul-agent; the
+    the folders its harness writes. Files the agent must read are group devul-agent; the
     credentials file is the service's alone (systemd reads it as root)."""
-    project = settings.projects.get(item["project"])
-    if project is None or commit is None:
-        raise Refused(f"no checkout or commit for item #{item['id']}")
+    project, fleet = settings.projects.get(item["project"]), settings.fleet
+    if project is None or commit is None or fleet is None:
+        raise Refused(f"no checkout, commit or [fleet] for item #{item['id']}")
+    harness = harnesses.get(profile.harness)
     root = lease_root(settings) / str(lease_id)
     private, worktree = root / "private", root / "worktree"
-    for folder in (root, private, root / "claude", root / "home"):
+    for folder in (root, private, *(root / f for f in harness.folders)):
         folder.mkdir(parents=True, exist_ok=True)
         os.chmod(folder, 0o2750 if folder == private else 0o2770)
     log = io.StringIO()
@@ -188,36 +201,26 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
             path.unlink()
 
     skill = skills.load(settings, item["project"], "triage")
-    prompt = "\n\n".join([
-        f"You are an agent started by the devulTest coordinator, lease {lease_id}, for work item #{item['id']}.",
-        f"- The item is already claimed for you (holder lease-{lease_id}) for {profile.time_minutes} minutes; "
-        "`heartbeat` if you need longer. Finish with `submit_result`; if you cannot, `release` it with the reason.",
-        f"- Your working directory is the project at commit {commit[:7]}, read-only. You have the coordinator's "
-        "tools and can read files here - no shell, no edits, no web.",
-        "- Your model and harness are recorded by the coordinator.",
-        skills.render(skill, item["id"])])
-    mcp = {"mcpServers": {"devultest": {"type": "http", "url": f"{settings.fleet.coordinator_url}/mcp",
+    lines = [f"You are an agent started by the devulTest coordinator, lease {lease_id}, for work item #{item['id']}.",
+             f"- The item is already claimed for you (holder lease-{lease_id}) for {profile.time_minutes} minutes; "
+             "`heartbeat` if you need longer. Finish with `submit_result`; if you cannot, `release` it with the reason.",
+             f"- Your working directory is the project at commit {commit[:7]}, read-only. You have the coordinator's "
+             "tools and can read files here - no shell, no edits, no web.",
+             "- Your model and harness are recorded by the coordinator."]
+    if which == "check":
+        lines.append("- You are an independent check: another agent has already triaged this item, and its result "
+                     "and what was noted after it began are hidden from you until you submit. Triage it from the "
+                     "evidence as if you were first - do not guess what it said.")
+    prompt = "\n\n".join(lines + [skills.render(skill, item["id"])])
+    lease = harnesses.Lease(root, prompt)
+    mcp = {"mcpServers": {"devultest": {"type": "http", "url": f"{fleet.coordinator_url}/mcp",
                                         "headers": {"Authorization": f"Bearer {token}"}}}}
     _write(private / "mcp.json", json.dumps(mcp), 0o640)
-    argv = [str(settings.fleet.claude)] + (["--bare"] if profile.auth == "api-key" else []) + [
-        "-p", prompt, "--model", profile.model,
-        "--mcp-config", str(private / "mcp.json"), "--strict-mcp-config",
-        "--permission-mode", "dontAsk",
-        "--allowedTools", "mcp__devultest__*",
-        "--disallowedTools", *DISALLOWED,
-        f"Read(//{str(private).lstrip('/')}/**)", f"Read(//{str(root / 'claude').lstrip('/')}/**)",
-        "Read(//proc/**)", "Read(//etc/**)",
-        "--max-turns", str(profile.max_turns), "--output-format", "json"]
-    if profile.auth == "api-key":
-        argv += ["--max-budget-usd", f"{profile.budget_usd:.2f}"]
-    _write(private / "spec.json", json.dumps({"argv": argv, "cwd": str(worktree),
-                                              "timeout": profile.time_minutes * 60}), 0o640)
-    secret = (settings.fleet.api_key_file if profile.auth == "api-key" else settings.fleet.oauth_token_file)
-    variable = "ANTHROPIC_API_KEY" if profile.auth == "api-key" else "CLAUDE_CODE_OAUTH_TOKEN"
-    env = {variable: secret.read_text(encoding="utf-8").strip(),
-           "HTTPS_PROXY": settings.fleet.proxy, "HTTP_PROXY": settings.fleet.proxy,
-           "NO_PROXY": "127.0.0.1,localhost", "CLAUDE_CONFIG_DIR": str(root / "claude"),
-           "HOME": str(root / "home"), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
+    _write(private / "spec.json", json.dumps({"argv": harness.argv(fleet, profile, lease),
+                                              "cwd": str(worktree), "timeout": profile.time_minutes * 60,
+                                              "transcript": harness.transcript,
+                                              "remove": list(harness.folders)}), 0o640)
+    env = harness.env(fleet, profile, lease)
     _write(private / "env", "".join(f"{k}={v}\n" for k, v in env.items()), 0o600)
 
 
@@ -241,23 +244,22 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
     ended = _read_json(root / "exit.json") or {}
     output = _read_json(root / "output.json") or {}
     stderr = (root / "stderr.log").read_text(encoding="utf-8", errors="replace")[-2000:] if (root / "stderr.log").is_file() else ""
-    said = f"{output.get('result') or ''} {stderr}"
     with store.connect(settings.database) as db:
         lease = db.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
         result = db.execute("SELECT id FROM results WHERE item_id = ? AND author = ? ORDER BY id DESC LIMIT 1",
                             (lease["item_id"], lease["token_name"])).fetchone()
         if status is None:
             status = "done" if result else ("timeout" if ended.get("timed_out") else "failed")
-        credits = status != "done" and lease["auth"] == "api-key" and bool(CREDIT.search(said))
+        outcome = harnesses.get(lease["harness"]).outcome(output, stderr, lease["auth"])
+        credits = status != "done" and outcome.out_of_credits
         if reason is None and status != "done":
-            reason = (output.get("subtype") or "") + (": " + str(output.get("result"))[:300] if output.get("result")
-                                                      else (": " + stderr.strip()[-300:] if stderr.strip() else ""))
+            reason = outcome.said
         if credits:
             set_state(db, f"fallback:{lease['profile']}", "1")
             reason = (reason or "") + " - the API credits ran out; the fallback profile takes over"
         db.execute("""UPDATE leases SET status = ?, ended = ?, exit = ?, seconds = ?, cost_usd = ?, result_id = ?,
                       reason = ? WHERE id = ?""",
-                   (status, store.now(), ended.get("exit"), ended.get("seconds"), output.get("total_cost_usd"),
+                   (status, store.now(), ended.get("exit"), ended.get("seconds"), outcome.cost_usd,
                     result["id"] if result else None, reason or None, lease_id))
         if lease["token_name"]:
             store.revoke_token(db, lease["token_name"])
@@ -265,8 +267,6 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
         if item and item["lease_holder"] == lease["token_name"]:
             work.release(db, lease["item_id"], lease["token_name"], f"lease {lease_id} ended: {status}")
         project = settings.projects.get(lease["project"])
-    for transcript in sorted((root / "claude").glob("projects/**/*.jsonl")):
-        shutil.copyfile(transcript, root / "transcript.jsonl")
     for path in (root / "private" / "env", root / "private" / "mcp.json"):
         if path.exists():
             path.unlink()
@@ -276,8 +276,8 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
             runs._git(project, ["worktree", "remove", "--force", str(root / "worktree")], checkout, io.StringIO(),
                       check=False)
             runs._git(project, ["worktree", "prune"], checkout, io.StringIO(), check=False)
-    for folder in (root / "claude", root / "home"):
-        shutil.rmtree(folder, ignore_errors=True)
+    for folder in harnesses.get(lease["harness"]).folders:     # agent_exec removes them; a fallback
+        shutil.rmtree(root / folder, ignore_errors=True)
     return {"lease": lease_id, "status": status}
 
 

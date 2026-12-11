@@ -108,6 +108,10 @@ SCHEMA = [
     CREATE INDEX leases_by_status ON leases (status, id);
     CREATE TABLE fleet_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated TEXT NOT NULL);
     """,
+    """
+    ALTER TABLE leases ADD COLUMN pass TEXT NOT NULL DEFAULT 'first';
+    ALTER TABLE results ADD COLUMN pass TEXT NOT NULL DEFAULT 'first';
+    """,
 ]
 
 

@@ -24,10 +24,10 @@ def main(root: Path) -> int:
             code, timed_out = None, True
     (root / "exit.json").write_text(json.dumps({"exit": code, "timed_out": timed_out,
                                                 "seconds": round(time.time() - started, 1)}), encoding="utf-8")
-    found = sorted((root / "claude").glob("projects/**/*.jsonl"), key=lambda p: p.stat().st_mtime)
+    found = sorted(root.glob(spec.get("transcript", "claude/projects/**/*.jsonl")), key=lambda p: p.stat().st_mtime)
     if found:                                       # the harness's own transcript, kept for audit
-        shutil.copyfile(found[-1], root / "transcript.jsonl")
-    for folder in ("claude", "home"):               # removed by their owner; the coordinator cannot
+        shutil.copyfile(found[-1], root / ("transcript" + found[-1].suffix))
+    for folder in spec.get("remove", ["claude", "home"]):   # removed by their owner; the coordinator cannot
         shutil.rmtree(root / folder, ignore_errors=True)
     return 0
 
