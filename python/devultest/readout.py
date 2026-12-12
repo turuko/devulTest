@@ -143,6 +143,53 @@ def work_item(i: dict) -> str:
         for name, f in c["fields"].items():
             out.append(f"    {name:<15} {'same' if f['agree'] else 'DIFFER':<7} "
                        f"{_shown(f['first'])}  |  {_shown(f['check'])}")
+    if i.get("verdict"):
+        out.append(verdict(i["verdict"]))
+    return "\n".join(out)
+
+
+def verdict(v: dict) -> str:
+    """A verdict and how each result on its item scores against it."""
+    out = [f"  verdict by {v['by']} ({v['source']}), {v['created']}: {v['classification']} / {v['recommendation']}"
+           + (f" at {v['commit'][:7]}" if v.get("commit") else "") + (f" - like #{v['like']}" if v.get("like") else "")
+           + (f" - {v['note']}" if v.get("note") else "")]
+    for result_id, s in v["scores"].items():
+        marks = [f"{field} {'right' if ok else 'WRONG'}" for field, ok in s.items() if ok is not None]
+        out.append(f"    result #{result_id}: {', '.join(marks)}")
+    return "\n".join(out)
+
+
+def _money(value: float | None) -> str:
+    return "-" if value is None else f"{value:.3f}"
+
+
+def stats(s: dict) -> str:
+    """fleet stats: per model, per skill version, and per pair of models that checked each other."""
+    def rate(n: int, of: int) -> str:
+        return f"{n}/{of}" if of else "-"
+
+    out = [f"{s['project']} since {s['since']}", "",
+           f"  {'model':<8} {'harness':<28} {'first':>5} {'check':>5} {'rej':>4} {'leases':>6} {'failed':>6} "
+           f"{'agreed':>7} {'class':>6} {'rec':>6} {'commit':>6} {'$ mean':>7} {'s mean':>7}"]
+    for m in s["models"]:
+        out.append(f"  {m['model']:<8} {m['harness']:<28} {m['first']:>5} {m['check']:>5} {m['rejected']:>4} "
+                   f"{m['leases']:>6} {m['failed']:>6} {rate(m['agreed'], m['compared']):>7} "
+                   f"{rate(m['right']['classification'], m['judged']):>6} "
+                   f"{rate(m['right']['recommendation'], m['judged']):>6} "
+                   f"{rate(m['right']['commit'], m['commit_judged']):>6} "
+                   f"{_money(m['mean_cost_usd']):>7} "
+                   f"{_shown(m['mean_seconds']):>7}")
+    out += ["", f"  {'skill':<8} {'first':>5} {'check':>5} {'rej':>4} {'agreed':>7} {'class':>6} {'rec':>6}"]
+    for k in s["skills"]:
+        out.append(f"  {k['skill']:<8} {k['first']:>5} {k['check']:>5} {k['rejected']:>4} "
+                   f"{rate(k['agreed'], k['compared']):>7} {rate(k['right']['classification'], k['judged']):>6} "
+                   f"{rate(k['right']['recommendation'], k['judged']):>6}")
+    if s["pairs"]:
+        out += ["", f"  {'first pass → check':<40} family  agreed  judged  both right  one right  both wrong"]
+        for p in s["pairs"]:
+            out.append(f"  {p['first'] + ' → ' + p['check']:<40} {p['family']:<7} {rate(p['agreed'], p['compared']):>6}  "
+                       f"{p['judged']:>6}  {p['both_right']:>10}  {p['one_right']:>9}  {p['both_wrong']:>10}")
+    out += ["", "  agreed: of the comparisons it was in · class, rec, commit: right of the results judged by a verdict"]
     return "\n".join(out)
 
 

@@ -40,6 +40,8 @@ class Harness(Protocol):
     folders: tuple[str, ...]            # its own folders in the lease: made writable, removed after
     transcript: str                     # a glob under the lease folder: the newest match is kept
 
+    def canonical(self, model: str) -> str | None: ...
+
     def argv(self, fleet: FleetSettings, profile: Profile, lease: Lease) -> list[str]: ...
 
     def env(self, fleet: FleetSettings, profile: Profile, lease: Lease) -> dict[str, str]: ...
@@ -52,8 +54,15 @@ class ClaudeCode:
     family: str = "anthropic"
     folders: tuple[str, ...] = ("claude", "home")
     transcript: str = "claude/projects/**/*.jsonl"
+    MODELS = ("fable", "opus", "sonnet", "haiku")      # an alias, or the line inside a full id
     DISALLOWED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch")
     CREDIT = re.compile(r"credit balance|insufficient (?:credit|funds)|billing", re.I)
+    
+    def canonical(self, model: str) -> str | None:
+        """`opus`, `claude-opus-5-5` and `Claude Opus 5.5` are one model to the check rule and
+        the statistics: the line's name, or None if this is not one of this harness's models."""
+        found = [m for m in self.MODELS if m in model.lower()]
+        return found[0] if len(found) == 1 else None
 
     def argv(self, fleet: FleetSettings, profile: Profile, lease: Lease) -> list[str]:
         """Headless, with only the coordinator's tools: no shell, no edits, no web, and no reads of
@@ -98,3 +107,23 @@ HARNESSES: dict[str, Harness] = {h.name: h for h in (ClaudeCode(),)}
 
 def get(name: str) -> Harness:
     return HARNESSES[name]
+
+
+
+
+def canonical(model: str | None) -> str | None:
+    """A model's name as every harness that knows it would write it; unknown names as written."""
+    if model is None:
+        return None
+    for harness in HARNESSES.values():
+        name = harness.canonical(model)
+        if name is not None:
+            return name
+    return model.strip().lower()
+
+
+def family(harness_label: str | None) -> str | None:
+    """The family a result's harness runs, from the label it was recorded with: 'claude-code
+    (api-key)', or a self-report such as 'claude-code'."""
+    name = (harness_label or "").split(" (")[0].strip()
+    return HARNESSES[name].family if name in HARNESSES else None

@@ -22,6 +22,9 @@ def main(root: Path) -> int:
             code, timed_out = done.returncode, False
         except subprocess.TimeoutExpired:
             code, timed_out = None, True
+        except OSError as e:                        # the harness could not start: say why, for the lease
+            err.write(f"could not start the harness: {e}\n")
+            code, timed_out = None, False
     (root / "exit.json").write_text(json.dumps({"exit": code, "timed_out": timed_out,
                                                 "seconds": round(time.time() - started, 1)}), encoding="utf-8")
     found = sorted(root.glob(spec.get("transcript", "claude/projects/**/*.jsonl")), key=lambda p: p.stat().st_mtime)

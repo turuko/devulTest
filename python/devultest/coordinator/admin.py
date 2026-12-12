@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import agents, lessons, runs, store, work
+from . import agents, lessons, queries, runs, stats, store, verdicts, work
 from .settings import Settings
 
 
@@ -34,7 +34,7 @@ def main(args, settings: Settings) -> int:
                     print(f"  {row['run']:<26} {row['machine']:<11} {source:<6} "
                           f"{row['branch'] or '-':<14} exit {row['exit']}   {row['suite_list'] or ''}")
             case "work":
-                _work(db, args)
+                _work(db, args, settings)
             case "agents":
                 drained = agents.get_state(db, "drained") == "1"
                 cap = settings.fleet.daily_usd if settings.fleet else 0
@@ -62,6 +62,9 @@ def main(args, settings: Settings) -> int:
                 print(f"stopped lease(s): {agents.stop_all(settings) or 'none running'}")
             case "launch":
                 print(agents.launch(settings, args.item, args.profile, "fleet"))
+            case "stats":
+                print(readout.stats(stats.compute(db, queries.project_of(db, settings.projects, args.project),
+                                                  queries.since_time(args.since))))
             case "lessons":
                 if args.file:
                     print(f"filed {lessons.file_pending(settings)} pending lesson(s)")
@@ -80,7 +83,7 @@ def main(args, settings: Settings) -> int:
     return EXIT_CLEAN
 
 
-def _work(db, args) -> None:
+def _work(db, args, settings: Settings) -> None:
     work.expire_leases(db)
     match args.work_command:
         case "list":
@@ -104,3 +107,8 @@ def _work(db, args) -> None:
             print(f"item #{args.id} reopened")
         case "check":
             print(f"item #{args.id} wants a check: {work.want_check(db, args.id, 'fleet', args.reason)}")
+        case "verdict":
+            given = verdicts.give(db, settings, args.id, "fleet", "fleet", like=args.like,
+                                  classification=args.classification, recommendation=args.recommendation,
+                                  commit=args.commit, note=args.note)
+            print(readout.verdict(given))

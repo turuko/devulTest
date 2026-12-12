@@ -297,7 +297,8 @@ def show(db: sqlite3.Connection, item_id: int, blind: notes.Blind | None = None)
                          "pass": r["pass"], "author": r["author"], "model": r["model"], "harness": r["harness"],
                          "created": r["created"], "result_body": json.loads(r["result"])}
                         for r in db.execute("SELECT * FROM results WHERE item_id = ? ORDER BY id", (item_id,))],
-            "comparison": crosscheck.latest(db, item_id) if blind is None else None}
+            "comparison": crosscheck.latest(db, item_id) if blind is None else None,
+            "verdict": crosscheck.verdict(db, item_id) if blind is None else None}
     if blind is not None:
         shown["results"] = []
         shown["hidden"] = ("You are the check pass: another agent's result on this item, and what was noted "

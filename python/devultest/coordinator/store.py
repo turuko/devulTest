@@ -120,6 +120,18 @@ SCHEMA = [
         agreed INTEGER NOT NULL, fields TEXT NOT NULL, created TEXT NOT NULL);
     CREATE INDEX comparisons_by_item ON comparisons (item_id, id);
     """,
+    """
+    CREATE TABLE verdicts (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id),
+        classification TEXT NOT NULL, recommendation TEXT NOT NULL, commit_sha TEXT,
+        like_result INTEGER REFERENCES results(id), note TEXT, given_by TEXT NOT NULL,
+        source TEXT NOT NULL, created TEXT NOT NULL);
+    CREATE INDEX verdicts_by_item ON verdicts (item_id, id);
+    CREATE TABLE rejections (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), skill TEXT NOT NULL,
+        skill_version TEXT NOT NULL, author TEXT NOT NULL, model TEXT, harness TEXT,
+        reasons TEXT NOT NULL, created TEXT NOT NULL);
+    """,
 ]
 
 

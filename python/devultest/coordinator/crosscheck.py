@@ -72,6 +72,28 @@ def latest(db: sqlite3.Connection, item_id: int) -> dict | None:
             "fields": json.loads(row["fields"]), "created": row["created"]}
 
 
+def score(result: dict, verdict: dict) -> dict[str, bool | None]:
+    """A result against the developer's verdict (129): its classification, its recommendation,
+    and its first bad commit when the verdict names one (None when it does not)."""
+    return {"classification": result.get("classification") == verdict["classification"],
+            "recommendation": result.get("recommendation") == verdict["recommendation"],
+            "commit": None if not verdict.get("commit")
+            else _same_commit((result.get("first_bad") or {}).get("commit"), verdict["commit"])}
+
+
+def verdict(db: sqlite3.Connection, item_id: int) -> dict | None:
+    """The item's latest verdict, and how every result on it scores against it."""
+    row = db.execute("SELECT * FROM verdicts WHERE item_id = ? ORDER BY id DESC LIMIT 1", (item_id,)).fetchone()
+    if row is None:
+        return None
+    given = {"classification": row["classification"], "recommendation": row["recommendation"],
+             "commit": row["commit_sha"]}
+    return {**given, "like": row["like_result"], "note": row["note"], "by": row["given_by"],
+            "source": row["source"], "created": row["created"],
+            "scores": {r["id"]: score(json.loads(r["result"]), given) for r in db.execute(
+                "SELECT id, result FROM results WHERE item_id = ? ORDER BY id", (item_id,))}}
+
+
 def _same_commit(a: str | None, b: str | None) -> bool:
     if a is None or b is None:
         return a is None and b is None

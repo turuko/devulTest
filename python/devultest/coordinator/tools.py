@@ -2,6 +2,7 @@
 token's scope, then answers from the same functions as the HTTP routes and the CLI."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from typing import Any
@@ -12,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.concurrency import run_in_threadpool
 
 from ..errors import Refused
-from . import lessons, notes, queries, runs, skills, store, work
+from . import lessons, notes, queries, runs, skills, stats, store, verdicts, work
 from .settings import Settings
 
 Params = dict[str, str | int | float | bool]
@@ -106,7 +107,7 @@ def register(server: MCPServer, settings: Settings) -> None:
             if item is not None:
                 return work.show(db, item, work.blind(db, me))
             return {"items": work.items(db, project=which(db, project),
-                                        statuses=None if include_ended else work.LIVE)}
+                                        statuses=None if include_ended else work.LIVE, blind=work.blind(db, me))}
         return await call("read", ask)
 
     @server.tool()
@@ -162,6 +163,26 @@ def register(server: MCPServer, settings: Settings) -> None:
         return await call("read", lambda db, me: skills.load(settings, which(db, project), name))
 
     @server.tool()
+    async def give_verdict(item: int, like: int | None = None, classification: str | None = None,
+                           recommendation: str | None = None, commit: str | None = None,
+                           note: str = "") -> Answer:
+        """The developer's verdict on a work item: what it really was. Either `like` - the id of
+        the result that was right - or a classification and a recommendation (and the first bad
+        commit, if known). Every result on the item is scored against it. A later verdict
+        replaces this one."""
+        return await call("verdict", lambda db, me: verdicts.give(
+            db, settings, item, me, "mcp", like=like, classification=classification,
+            recommendation=recommendation, commit=commit, note=note))
+
+    @server.tool()
+    async def get_stats(since: str = "30d", project: str | None = None) -> Answer:
+        """How each model does: per model and harness - results as first pass and as check,
+        rejected submissions, failed leases, agreement with the other pass, accuracy against the
+        developer's verdicts per field, mean cost and duration; the same per skill version; and
+        each pair of models that checked each other, with how often both were wrong together."""
+        return await call("read", lambda db, me: stats.compute(db, which(db, project), queries.since_time(since)))
+
+    @server.tool()
     async def submit_result(item: int, skill: str, result: dict[str, Any], model: str | None = None,
                             harness: str | None = None) -> Answer:
         """Your result for a work item you hold the lease on, matching the skill's schema. Name
@@ -176,12 +197,16 @@ def register(server: MCPServer, settings: Settings) -> None:
             loaded = skills.load(settings, row["project"], skill)
             found = skills.problems(db, row["project"], loaded, result,
                                     lambda ref: runs.commit_exists(settings, row["project"], ref))
-            if found:
-                raise Refused("the result does not fit - " + "; ".join(found))
             lease = db.execute("SELECT id, model, harness, auth FROM leases WHERE token_name = ?", (me,)).fetchone()
-            if lease is not None:              # the coordinator knows what it started - self-reports aside
-                model, harness = lease["model"], f"{lease['harness']} ({lease['auth']})"
-            return work.submit(db, item, me, skill, loaded["version"], result, model, harness)
+            who = ((lease["model"], f"{lease['harness']} ({lease['auth']})") if lease is not None
+                   else (model, harness))      # the coordinator knows what it started - self-reports aside
+            if found:                          # kept apart: this transaction is rolled back with the refusal
+                with store.connect(settings.database) as kept:
+                    kept.execute("""INSERT INTO rejections (item_id, skill, skill_version, author, model, harness,
+                                    reasons, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                 (item, skill, loaded["version"], me, *who, json.dumps(found), store.now()))
+                raise Refused("the result does not fit - " + "; ".join(found))
+            return work.submit(db, item, me, skill, loaded["version"], result, *who)
         return await call("work", ask)
 
     @server.tool()

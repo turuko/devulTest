@@ -60,9 +60,9 @@ def spent_today(db) -> float:
 
 
 def answered(db, item_id: int) -> set[str]:
-    """The models that have a result on the item - a check pass needs another (123)."""
-    return {r[0] for r in db.execute("SELECT model FROM results WHERE item_id = ? AND model IS NOT NULL",
-                                     (item_id,))}
+    """The models that have a result on the item, by canonical name - a check pass needs another (123)."""
+    return {name for (model,) in db.execute("SELECT model FROM results WHERE item_id = ? AND model IS NOT NULL",
+                                            (item_id,)) if (name := harnesses.canonical(model)) is not None}
 
 
 def pick(db, settings: Settings, check_of: int | None = None) -> Profile | None:
@@ -78,7 +78,7 @@ def pick(db, settings: Settings, check_of: int | None = None) -> Profile | None:
                            None)
             if profile is None:
                 continue
-        if profile.model in taken:
+        if harnesses.canonical(profile.model) in taken:
             continue
         running = db.execute("SELECT count(*) FROM leases WHERE profile = ? AND status IN ('starting', 'running')",
                              (profile.name,)).fetchone()[0]
@@ -164,7 +164,7 @@ def launch(settings: Settings, item_id: int, profile_name: str, started_by: str)
         if item["status"] not in ("open", "triaged"):
             raise Refused(f"item #{item_id} is {item['status']} - an open item gets a first pass, a triaged one a check")
         which = "check" if item["status"] == "triaged" else "first"
-        if which == "check" and profile.model in answered(db, item_id):
+        if which == "check" and harnesses.canonical(profile.model) in answered(db, item_id):
             raise Refused(f"{profile.model} has already answered on item #{item_id} - a check needs another model")
         latest = db.execute("""SELECT r.commit_sha FROM item_runs ir JOIN runs r ON r.id = ir.run_id
                                WHERE ir.item_id = ? ORDER BY r.started DESC, r.id DESC LIMIT 1""",
