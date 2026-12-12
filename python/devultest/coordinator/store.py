@@ -132,6 +132,17 @@ SCHEMA = [
         skill_version TEXT NOT NULL, author TEXT NOT NULL, model TEXT, harness TEXT,
         reasons TEXT NOT NULL, created TEXT NOT NULL);
     """,
+    """
+    ALTER TABLE items ADD COLUMN issue_wanted INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE items ADD COLUMN issue_repo TEXT;
+    ALTER TABLE items ADD COLUMN issue_number INTEGER;
+    ALTER TABLE items ADD COLUMN issue_url TEXT;
+    ALTER TABLE items ADD COLUMN issue_state TEXT;
+    ALTER TABLE items ADD COLUMN issue_event INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE items ADD COLUMN issue_comment INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE items ADD COLUMN issue_ticks TEXT;
+    ALTER TABLE items ADD COLUMN issue_body TEXT;
+    """,
 ]
 
 

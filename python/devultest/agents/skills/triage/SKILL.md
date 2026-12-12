@@ -28,7 +28,7 @@ A work item is one suite that failed, moved or broke on a clean CI run, grouped 
    - `intended_change` - the commit meant to change the game's results: a tuning change, a new or renamed check. The baseline should be accepted;
    - `baseline_changed` - the game measured the same throughout; the machine's stored baseline changed. `history` shows one value across the first bad run, `get_diff`'s *before* differs from it, and `get_commit` shows the commit edited the baseline file;
    - `nondeterminism` - one commit, one machine, one Godot build, different results (`situation`'s unstable section, or `history` showing two values on one commit). Confirm with a second `start_run` of that commit if it is not already shown twice;
-   - `environment` - the machine or the setup, not the game: a timeout under load, an incomplete import, a crash before any suite;
+   - `environment` - the machine or the setup, not the game: a timeout under load, an incomplete import, a crash before any suite. Rerun that commit (`start_run`) before you answer - whether it passes again decides the recommendation;
    - `test_bug` - the test is wrong: it asserts a tunable value, depends on order, or reads stale state;
    - `unknown` - you could not tell. Say what would tell, in `open_questions`.
 7. If one run would settle it - the parent commit, or the same commit again - `start_run`, then `run_status` until it is done, then read it.
@@ -39,5 +39,5 @@ A work item is one suite that failed, moved or broke on a clean CI run, grouped 
 
 - `first_bad` names the first run and commit that show the change, and the last good run before it when there is one.
 - `location` names files or areas only when a diff, a check's detail, a backtrace or a commit points there - never guessed from names.
-- `recommendation` follows from the classification: `intended_change` → `accept_baseline`; `baseline_changed` → `accept_baseline` (re-accept from a clean run, or revert the commit that edited it); `regression` → `fix_code`; `test_bug` → `fix_test`; `nondeterminism` → `investigate`; `environment` → `rerun` or `investigate`.
+- `recommendation` follows from the classification: `intended_change` → `accept_baseline`; `baseline_changed` → `accept_baseline` (re-accept from a clean run, or revert the commit that edited it); `regression` → `fix_code`; `test_bug` → `fix_test`; `nondeterminism` → `investigate`; `environment` → `none` when your rerun of the same commit passed, `investigate` when it failed again. Never recommend a rerun - do it.
 - `summary` is a few sentences a developer can act on without reading the evidence.

@@ -30,7 +30,7 @@ class GitHubSettings:
     private_key: Path             # the app's private key, readable only by the service
     devultest_repository: str     # owner/name - where lessons for devulTest's generic half go
     api_url: str = "https://api.github.com"
-
+    judges: tuple[str, ...] = ()  # GitHub logins whose /verdict and /check comments count (131)
 
 @dataclass(frozen=True)
 class Profile:
@@ -105,7 +105,8 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
     if "github" in top.data:
         g = _Table(top.table("github"), "[github]")
         github = GitHubSettings(g.whole("app_id"), Path(g.string("private_key")),
-                                g.string("devultest_repository"), g.string("api_url", "https://api.github.com"))
+                                g.string("devultest_repository"), g.string("api_url", "https://api.github.com"),
+                                tuple(j.lower() for j in g.strings("judges", ())))
         g.done()
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github.devultest_repository):
             raise SetupError(f"{path}: [github] devultest_repository '{github.devultest_repository}' is not owner/name")

@@ -118,6 +118,8 @@ def work_item(i: dict) -> str:
            f"  signature {i['signature']}, created {i['created']}"]
     if i.get("check"):
         out.append(f"  check wanted: {i['check']}")
+    if i.get("issue"):
+        out.append(f"  issue: {i['issue']}")
     out.append("  what it is:")
     out += [f"    {k}" for k in i["keys"]]
     out.append("  runs:")

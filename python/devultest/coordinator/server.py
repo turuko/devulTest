@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 from pydantic import AnyHttpUrl
 
 from .. import __version__
-from . import agents, intake, lessons, queries, runs, store, tools
+from . import agents, intake, lessons, queries, runs, store, tools, issues
 from .settings import Settings
 
 MAX_PUSH = 32 * 1024 * 1024
@@ -143,6 +143,7 @@ def serve(settings: Settings) -> None:
     runs.Worker(settings).start()
     if settings.github is not None:
         lessons.Filer(settings).start()
+        issues.Syncer(settings).start()
     if settings.profiles:
         agents.Dispatcher(settings).start()
     

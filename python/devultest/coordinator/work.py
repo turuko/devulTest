@@ -69,8 +69,8 @@ def on_run(db: sqlite3.Connection, run_id: int) -> list[list]:
                           (run["project"], r["signature"])).fetchone()
         if item is None:
             item_id = store.inserted(db.execute(
-                """INSERT INTO items (project, suite, kind, signature, keys, status, created, updated)
-                   VALUES (?, ?, ?, ?, ?, 'open', ?, ?)""",
+                """INSERT INTO items (project, suite, kind, signature, keys, status, created, updated, issue_wanted)
+                   VALUES (?, ?, ?, ?, ?, 'open', ?, ?, 1)""",
                 (run["project"], suite, r["kind"], r["signature"], json.dumps(r["keys"]), now,
                  now)))
             action = "created"
@@ -237,6 +237,15 @@ def want_check(db: sqlite3.Connection, item_id: int, actor: str, reason: str = "
     return why
 
 
+def want_issue(db: sqlite3.Connection, item_id: int, actor: str) -> None:
+    """An issue for an item that has none - one raised before issues existed (131)."""
+    item = _get(db, item_id)
+    if item["issue_wanted"]:
+        raise Refused(f"item #{item_id} already has an issue" + (f": {item['issue_url']}" if item["issue_url"] else
+                                                                   " on its way"))
+    db.execute("UPDATE items SET issue_wanted = 1 WHERE id = ?", (item_id,))
+
+
 def reopen(db: sqlite3.Connection, item_id: int, actor: str) -> None:
     now = _iso(_now())
     if _get(db, item_id)["status"] == "open":
@@ -337,6 +346,7 @@ def _item(row: sqlite3.Row, now: str, blind: notes.Blind | None = None) -> dict:
             "status": row["status"], "signature": row["signature"], "keys": json.loads(row["keys"]),
             "created": row["created"], "updated": row["updated"],
             "check": None if hidden else row["check_wanted"],
+            "issue": row["issue_url"],
             "lease": {"holder": row["lease_holder"], "expires": row["lease_expires"]} if live else None}
 
 

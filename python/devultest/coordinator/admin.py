@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import agents, lessons, queries, runs, stats, store, verdicts, work
+from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues
 from .settings import Settings
 
 
@@ -62,6 +62,11 @@ def main(args, settings: Settings) -> int:
                 print(f"stopped lease(s): {agents.stop_all(settings) or 'none running'}")
             case "launch":
                 print(agents.launch(settings, args.item, args.profile, "fleet"))
+            case "issues":
+                db.commit()                        # the pass opens its own connections
+                done = issues.sync(settings)
+                print(f"opened {done['opened']} issue(s), brought {done['synced']} up to date"
+                      + "".join(f"\n  {e}" for e in done["errors"]))
             case "stats":
                 print(readout.stats(stats.compute(db, queries.project_of(db, settings.projects, args.project),
                                                   queries.since_time(args.since))))
@@ -107,6 +112,9 @@ def _work(db, args, settings: Settings) -> None:
             print(f"item #{args.id} reopened")
         case "check":
             print(f"item #{args.id} wants a check: {work.want_check(db, args.id, 'fleet', args.reason)}")
+        case "issue":
+            work.want_issue(db, args.id, "fleet")
+            print(f"item #{args.id} will have an issue on the next pass (or run: fleet issues)")
         case "verdict":
             given = verdicts.give(db, settings, args.id, "fleet", "fleet", like=args.like,
                                   classification=args.classification, recommendation=args.recommendation,

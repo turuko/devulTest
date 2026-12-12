@@ -107,8 +107,9 @@ def _label(key: tuple[str, str]) -> str:
 def _skill(version: str) -> str:
     """A skill version's own part: '0.9.5+ef11485.19ec87f' is ef11485 - the project's commit after
     it changes with every game commit, so it does not group."""
-    own = version.split("+", 1)[1] if "+" in version else version
-    return own.split(".", 1)[0]
+    if "+" not in version or "." not in version.split("+", 1)[1]:
+        return version.split("+", 1)[0] + " (before skill hashes)"     # 0.8.0+<game commit>: no hash to group by
+    return version.split("+", 1)[1].split(".", 1)[0]
 
 
 def _family(a: str, b: str) -> str:

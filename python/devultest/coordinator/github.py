@@ -10,7 +10,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-
+import urllib.parse
 import jwt
 
 from .. import __version__
@@ -23,6 +23,12 @@ class GitHubError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(f"GitHub answered {status}: {message}" if status else message)
         self.status = status
+
+
+def defuse(text: str) -> str:
+    """Text made inert on GitHub: no mentions, no issue or pull request references."""
+    text = text.replace("@", "@\u200b")
+    return re.sub(r"#(?=\d)", "#\u200b", text)
 
 
 def repo_of(url: str) -> str:
@@ -52,6 +58,30 @@ class App:
                                {"title": title, "body": body, "labels": labels}, ok=(201,))
         return {"number": answer["number"], "url": answer["html_url"],
                 "labels": [label["name"] for label in answer.get("labels", [])]}
+
+    def issue(self, repo: str, number: int) -> dict:
+        _, answer = self._call("GET", f"/repos/{repo}/issues/{number}", self._token(repo, "issues"), ok=(200,))
+        return answer
+
+    def issues_since(self, repo: str, label: str, since: str) -> list[dict]:
+        """Issues with the label updated at or after `since` - open and closed."""
+        query = urllib.parse.urlencode({"labels": label, "state": "all", "since": since, "per_page": 100})
+        _, answer = self._call("GET", f"/repos/{repo}/issues?{query}", self._token(repo, "issues"), ok=(200,))
+        return answer.get("items", [])
+
+    def update_issue(self, repo: str, number: int, **fields) -> dict:
+        _, answer = self._call("PATCH", f"/repos/{repo}/issues/{number}", self._token(repo, "issues"), fields,
+                               ok=(200,))
+        return answer
+
+    def comments(self, repo: str, number: int) -> list[dict]:
+        _, answer = self._call("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100",
+                               self._token(repo, "issues"), ok=(200,))
+        return answer.get("items", [])
+
+    def comment(self, repo: str, number: int, text: str) -> None:
+        self._call("POST", f"/repos/{repo}/issues/{number}/comments", self._token(repo, "issues"),
+                   {"body": text}, ok=(201,))
 
     def issue_state(self, repo: str, number: int) -> tuple[str, str | None]:
         """('open' | 'closed', None | 'completed' | 'not_planned' | 'reopened' | 'duplicate')."""

@@ -31,7 +31,7 @@
       "maxItems": 20,
       "items": { "type": "string", "minLength": 1 }
     },
-    "recommendation": { "enum": ["accept_baseline", "fix_code", "fix_test", "rerun", "investigate"] },
+    "recommendation": { "enum": ["accept_baseline", "fix_code", "fix_test", "investigate", "none"] },
     "summary": { "type": "string", "minLength": 20, "maxLength": 2000 },
     "evidence": {
       "type": "array",
