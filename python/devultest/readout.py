@@ -147,6 +147,9 @@ def work_item(i: dict) -> str:
                        f"{_shown(f['first'])}  |  {_shown(f['check'])}")
     if i.get("verdict"):
         out.append(verdict(i["verdict"]))
+    for p in i.get("prs", []):
+        out.append(f"  pull request: {p['kind']} {p['state']}" + (f" {p['url']} into {p['base']}" if p["url"] else "")
+                   + (" - pushed to by a person" if p["human"] else "") + (f" - {p['reason']}" if p["reason"] else ""))
     return "\n".join(out)
 
 

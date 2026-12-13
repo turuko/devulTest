@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--project")
     q = fleet.add_parser("queue", help="the latest start_run requests")
     q.add_argument("--limit", type=int, default=20)
-    q = fleet.add_parser("work", help="work items: list, show, claim, release, close, reopen, check, verdict, issue")
+    q = fleet.add_parser("work", help="work items: list, show, claim, release, close, reopen, check, verdict, issue, baseline")
     items = q.add_subparsers(dest="work_command", required=True, metavar="command")
     w = items.add_parser("list", help="open items")
     w.add_argument("--all", action="store_true", help="every item, cleared and closed too")
@@ -181,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--recommendation")
     w.add_argument("--commit", help="the first bad commit, if known")
     w.add_argument("--note", default="")
+    w = items.add_parser("baseline", help="open the baseline PR an accept_baseline verdict wants, now")
+    w.add_argument("id", type=int)
     p.set_defaults(handler=_fleet)
 
     args = parser.parse_args(argv)

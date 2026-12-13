@@ -149,6 +149,16 @@ SCHEMA = [
         head_sha TEXT, head_branch TEXT, workflow TEXT, completed TEXT NOT NULL,
         PRIMARY KEY (repo, run_id, attempt));
     """,
+    """
+    CREATE TABLE prs (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), kind TEXT NOT NULL,
+        verdict_id INTEGER REFERENCES verdicts(id), repo TEXT, number INTEGER, url TEXT, branch TEXT,
+        base TEXT, head_sha TEXT, state TEXT NOT NULL, human INTEGER NOT NULL DEFAULT 0, reason TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL, updated TEXT NOT NULL);
+    CREATE INDEX prs_by_item ON prs (item_id, id);
+    CREATE INDEX prs_by_number ON prs (repo, number);
+    CREATE UNIQUE INDEX prs_one_live ON prs (item_id, kind) WHERE state IN ('building', 'open');
+    """,
 ]
 
 

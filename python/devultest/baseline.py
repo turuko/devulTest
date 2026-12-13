@@ -64,8 +64,9 @@ def load(path: Path) -> dict | None:
     return data
 
 
-def write(path: Path, snap: dict, *, suite: str, machine: str, run_id: str, git: dict,
-          header: dict) -> None:
+def render(snap: dict, *, suite: str, machine: str, run_id: str, git: dict, header: dict) -> str:
+    """A baseline file's text - what `accept` writes, and what the coordinator commits for a
+    baseline pull request (4c, decision 143): one rendering for both."""
     data = {
         "format": FORMAT, "suite": suite, "machine": machine,
         "accepted": {"run": run_id, "commit": git.get("commit"), "dirty": git.get("dirty"),
@@ -74,6 +75,11 @@ def write(path: Path, snap: dict, *, suite: str, machine: str, run_id: str, git:
         "godot_hash": header.get("godot_hash"),
         **snap,
     }
+    return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def write(path: Path, snap: dict, *, suite: str, machine: str, run_id: str, git: dict,
+          header: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+    path.write_text(render(snap, suite=suite, machine=machine, run_id=run_id, git=git, header=header),
                     encoding="utf-8")

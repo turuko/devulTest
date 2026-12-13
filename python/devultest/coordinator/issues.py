@@ -23,6 +23,7 @@ LABEL = ("work-item", "0e8a16", "A work item the devulTest coordinator raised fr
 STATUS_LABELS = {"open": "fbca04", "triaged": "1d76db", "checking": "5319e7", "agreed": "0e8a16",
                  "disputed": "d93f0b", "cleared": "c5def5", "closed": "cccccc"}
 QUIET = ("claimed", "released", "expired", "created")    # events the issue does not comment on
+PR_LABEL = ("pr-open", "5319e7", "A pull request for this work item is open")
 OPTION = re.compile(r"^\s*[-*] \[([ xX])\] .*<!-- option:([^ ]+) -->\s*$", re.MULTILINE)
 TASK = re.compile(r"^(\s*(?:>\s*)*(?:[-*+]\s+)+)\[([ xX])\]", re.MULTILINE)
 _app: github.App | None = None
@@ -102,7 +103,7 @@ def _open(settings: Settings, app: github.App, repo: str, item_id: int) -> None:
         view = _view(db, item_id)
         last = db.execute("SELECT coalesce(max(id), 0) FROM item_events WHERE item_id = ?", (item_id,)).fetchone()[0]
     body, ticks = _render(view)
-    issue = app.open_issue(repo, _title(view), body, [LABEL[0], _status(view)])
+    issue = app.open_issue(repo, _title(view), body, _labels_for(view))
     with store.connect(settings.database) as db:
         db.execute("""UPDATE items SET issue_repo = ?, issue_number = ?, issue_url = ?, issue_state = 'open',
                       issue_event = ?, issue_ticks = ?, issue_body = ? WHERE id = ?""",
@@ -155,7 +156,7 @@ def _sync_item(settings: Settings, app: github.App, repo: str, item_id: int) -> 
     change = {}
     if _hash(body) != item["issue_body"] or (issue.get("body") or "") != body:
         change["body"] = body
-    labels = [LABEL[0], _status(view)]
+    labels = _labels_for(view)
     if sorted(label["name"] for label in issue.get("labels", [])) != sorted(labels):
         change["labels"] = labels
     if wanted[0] != issue["state"]:
@@ -230,6 +231,10 @@ def _title(view: dict) -> str:
     return f"{view['suite']}: {what}"[:240]
 
 
+def _labels_for(view: dict) -> list[str]:
+    return [LABEL[0], _status(view)] + ([PR_LABEL[0]] if any(p["state"] == "open" for p in view.get("prs", [])) else [])
+
+
 def _status(view: dict) -> str:
     return view["status"] if view["status"] in STATUS_LABELS else "open"
 
@@ -261,6 +266,12 @@ def _render(view: dict) -> tuple[str, set[str]]:
             + (f" · [CI]({r['ci_url']})" if r.get("ci_url") else "") for r in view["runs"][-10:]]
     if len(view["runs"]) > 10:
         out.append(f"- … and {len(view['runs']) - 10} earlier")
+    
+    shown_prs = [p for p in view.get("prs", []) if p["url"]]
+    if shown_prs:
+        out += ["", "**Pull requests**"] + [f"- {p['url']} · {p['kind']} into `{p['base']}` · {p['state']}"
+                                            + (" · pushed to by a person" if p["human"] else "") for p in shown_prs]
+    
     if view["others"]:
         out += ["", "**Also raised on these commits:** " + ", ".join(
             (f"#{o['issue_number']}" if o["issue_number"] else f"item {o['id']}") + f" ({o['suite']})" for o in view["others"])]
@@ -295,8 +306,9 @@ def _render(view: dict) -> tuple[str, set[str]]:
             b = r["result_body"]
             key = _key(b.get("classification", ""), b.get("recommendation", ""), (b.get("first_bad") or {}).get("commit"))
             answers.setdefault(key, []).append(f"result {r['result']} ({r['model'] or '?'})")
-        out += ["", "### Verdict", "Tick the answer that is right, then close this issue. If none is, comment "
-                "`/verdict <classification> <recommendation> [commit]`.", ""]
+        out += ["", "### Verdict", "Tick the answer that is right. If none is, comment "
+                "`/verdict <classification> <recommendation> [commit]`. For `accept_baseline` the coordinator opens a "
+                "baseline pull request - merging it closes this issue; otherwise close this issue.", ""]
         for key, who in answers.items():
             cl, rec, commit = _option(key)
             mark = "x" if v and (key == given or (cl, rec) == (v["classification"], v["recommendation"]) and not v.get("commit")) else " "
@@ -325,6 +337,7 @@ def _labels(app: github.App, repo: str) -> None:
     if repo in _labelled:
         return
     app.ensure_label(repo, *LABEL)
+    app.ensure_label(repo, *PR_LABEL)
     for name, colour in STATUS_LABELS.items():
         app.ensure_label(repo, name, colour, f"Work item status: {name}")
     _labelled.add(repo)

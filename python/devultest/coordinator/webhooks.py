@@ -2,7 +2,8 @@
 Tailscale Funnel - and only Funnel - exposes; MCP and ingest stay tailnet-only on theirs. Every
 delivery's signature is checked against the App's webhook secret before anything is read. An issue
 event is a doorbell - the coordinator re-reads that issue through the API; a finished workflow run
-is recorded, which is what lets its items' triage start."""
+is recorded, which is what lets its items' triage start. A pull request on a branch of ours
+rings for that PR (4c); every push is shown to the push watch (151)."""
 from __future__ import annotations
 
 import collections
@@ -12,7 +13,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import events, github, store
+from . import events, github, prs, store
 from .settings import Settings
 
 PATH = "/github/webhook"
@@ -54,6 +55,18 @@ def handle(settings: Settings, secret: bytes, event: str, delivery: str, signatu
                         run.get("head_sha"), run.get("head_branch"), run.get("path") or run.get("name"),
                         store.now()))
         return 202, f"workflow_run {run.get('id')} completed: {run.get('conclusion')}"
+    if event == "pull_request":
+        pr = payload.get("pull_request") or {}
+        if not ((pr.get("head") or {}).get("ref") or "").startswith(github.OURS):
+            return 202, f"pull_request {payload.get('action')} {repo}#{pr.get('number')}: not ours"
+        events.BUS.post("pulls", (repo, pr.get("number")))
+        return 202, f"pull_request {payload.get('action')} {repo}#{pr.get('number')}"
+    if event == "push":
+        if repo not in _repos(settings) | {settings.github.devultest_repository if settings.github else ""}:
+            return 202, f"push to {repo}: not a repository of this coordinator"
+        said = prs.watch_push(settings, repo, str(payload.get("ref") or ""),
+                              str((payload.get("sender") or {}).get("login") or ""), str(payload.get("after") or ""))
+        return 202, f"push {payload.get('ref')} by {(payload.get('sender') or {}).get('login')}: {said}"
     return 202, f"{event}: not used"
 
 
