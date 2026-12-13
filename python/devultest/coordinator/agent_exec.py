@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import shutil
+import urllib.request
 from pathlib import Path
 
 
@@ -32,7 +33,21 @@ def main(root: Path) -> int:
         shutil.copyfile(found[-1], root / ("transcript" + found[-1].suffix))
     for folder in spec.get("remove", ["claude", "home"]):   # removed by their owner; the coordinator cannot
         shutil.rmtree(root / folder, ignore_errors=True)
+    _tell_coordinator(root)
     return 0
+
+
+def _tell_coordinator(root: Path) -> None:
+    """The last word: the coordinator closes this lease now rather than at its next sweep. With the
+    lease's own token, to its localhost address; a failure only means the sweep closes it."""
+    try:
+        server = json.loads((root / "private" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["devultest"]
+        url = server["url"].rsplit("/mcp", 1)[0] + "/lease/ended"
+        request = urllib.request.Request(url, data=b"{}", method="POST",
+                                         headers={**server.get("headers", {}), "Content-Type": "application/json"})
+        urllib.request.urlopen(request, timeout=5).read()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

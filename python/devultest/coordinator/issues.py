@@ -15,10 +15,10 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
-from . import github, store, verdicts, work
+from . import events, github, store, verdicts, work
 from .settings import Settings
 
-POLL = 120                                  # seconds between passes
+SWEEP = 600                                 # seconds between full passes, which mend what an event missed
 LABEL = ("work-item", "0e8a16", "A work item the devulTest coordinator raised from CI")
 STATUS_LABELS = {"open": "fbca04", "triaged": "1d76db", "checking": "5319e7", "agreed": "0e8a16",
                  "disputed": "d93f0b", "cleared": "c5def5", "closed": "cccccc"}
@@ -29,9 +29,10 @@ _app: github.App | None = None
 _labelled: set[str] = set()
 
 
-def sync(settings: Settings) -> dict:
+def sync(settings: Settings, touched: set[tuple[str, int]] | None = None, sweep: bool = True) -> dict:
     """One pass: opens the issues items want, then brings each item and its issue level - what
-    happened on GitHub first, then what happened here."""
+    happened on GitHub first, then what happened here. A sweep also asks GitHub which issues changed
+    since the last sweep; otherwise `touched` - the issues webhooks rang for - says it (134)."""
     if settings.github is None:
         return {"opened": 0, "synced": 0, "errors": []}
     app = _get_app(settings)
@@ -41,8 +42,9 @@ def sync(settings: Settings) -> dict:
         repo = github.repo_of(project_settings.repository)
         try:
             _labels(app, repo)
-            since = _state(settings, f"issues_since:{repo}")
-            touched = ({i["number"] for i in app.issues_since(repo, LABEL[0], since)} if since else set())
+            rang = {number for r, number in (touched or set()) if r == repo}
+            since = _state(settings, f"issues_since:{repo}") if sweep else None
+            changed = rang | ({i["number"] for i in app.issues_since(repo, LABEL[0], since)} if since else set())
         except github.GitHubError as e:
             done["errors"].append(f"{repo}: {e}")
             continue
@@ -53,7 +55,7 @@ def sync(settings: Settings) -> dict:
                    FROM items i WHERE i.project = ? AND i.issue_wanted = 1 ORDER BY i.id""", (project,)).fetchall()
         for row in rows:
             fresh = row["issue_number"] is None
-            if not (fresh or row["issue_number"] in touched or (row["last_event"] or 0) > row["issue_event"]):
+            if not (fresh or row["issue_number"] in changed or (row["last_event"] or 0) > row["issue_event"]):
                 continue
             try:
                 if fresh:
@@ -64,7 +66,7 @@ def sync(settings: Settings) -> dict:
                     done["synced"] += 1
             except (github.GitHubError, Refused) as e:
                 done["errors"].append(f"item {row['id']}: {e}")
-        if not done["errors"]:                  # a failed pass looks again from where it started
+        if sweep and not done["errors"]:                  # a failed pass looks again from where it started
             _set_state(settings, f"issues_since:{repo}", (started - timedelta(seconds=5)).isoformat(timespec="seconds"))
     return done
 
@@ -75,13 +77,22 @@ class Syncer(threading.Thread):
         self.settings = settings
 
     def run(self) -> None:
+        waiter = events.BUS.subscribe("db", "github")
+        touched: set[tuple[str, int]] = set()
+        last_sweep = 0.0
         while True:
+            sweep = time.monotonic() - last_sweep >= SWEEP
             try:
-                for error in sync(self.settings)["errors"]:
+                for error in sync(self.settings, touched, sweep)["errors"]:
                     print(f"issues: {error}", flush=True)
+                touched = set()
             except Exception:
                 traceback.print_exc()
-            time.sleep(POLL)
+            if sweep:
+                last_sweep = time.monotonic()
+            came = waiter.wait(max(1.0, SWEEP - (time.monotonic() - last_sweep)))
+            touched |= {payload for topic, payload in came if topic == "github" and isinstance(payload, tuple)}
+            time.sleep(0.2)             # a burst of commits is one pass
 
 
 # --- one item ---------------------------------------------------------------------------------------

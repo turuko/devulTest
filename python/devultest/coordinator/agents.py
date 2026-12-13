@@ -16,14 +16,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import Refused
-from . import harnesses, runs, skills, store, work
+from . import events, harnesses, runs, skills, store, work
 from .settings import Profile, Settings
 
 UNIT = "devultest-agent@{}.service"
 SYSTEMCTL = ["systemctl"]                 # the test replaces it
-TICK = 30                                 # seconds between the dispatcher's passes
+SWEEP = 300                               # seconds between passes when nothing happens (134)
 LIVE = ("starting", "running")
-
+COMPLETED = """EXISTS (SELECT 1 FROM runs r JOIN ci_completions c
+                   ON r.ci_url LIKE '%/' || c.repo || '/actions/runs/' || c.run_id
+                   WHERE r.id = (SELECT run_id FROM item_runs WHERE item_id = i.id
+                                 ORDER BY attached DESC, run_id DESC LIMIT 1)
+                     AND coalesce(c.conclusion, '') != 'cancelled')"""   # the item's latest run's CI run is done
+                     
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -95,16 +100,31 @@ class Dispatcher(threading.Thread):
         self.settings = settings
 
     def run(self) -> None:
-        with store.connect(self.settings.database) as db:      # a lease cut off by a restart
-            for row in db.execute("SELECT id FROM leases WHERE status IN ('starting', 'running')").fetchall():
+        try:
+            with store.connect(self.settings.database) as db:      # a lease cut off by a restart
+                cut_off = db.execute("SELECT id FROM leases WHERE status IN ('starting', 'running')").fetchall()
+            for row in cut_off:
                 if not _unit_active(row["id"]):
                     close(self.settings, row["id"], reason="the coordinator restarted while it ran")
+        except Exception:                                          # never a reason to stop dispatching
+            traceback.print_exc()
+        waiter = events.BUS.subscribe("db", "lease")
+        reported = 0                    # agents that said they ended, whose unit may still be stopping
         while True:
             try:
                 tick(self.settings)
+                with store.connect(self.settings.database) as db:
+                    live = db.execute("SELECT count(*) FROM leases WHERE status IN ('starting', 'running')").fetchone()[0]
+                reported = min(reported, live)
+                timeout = min(SWEEP, next_due(self.settings) or SWEEP)
+                if reported:
+                    timeout = min(timeout, 1)
             except Exception:
                 traceback.print_exc()
-            time.sleep(TICK)
+                timeout = 30
+            came = waiter.wait(timeout)
+            reported += sum(topic == "lease" for topic, _ in came)
+            time.sleep(0.2)             # a burst of commits is one pass
 
 
 def tick(settings: Settings) -> list[dict]:
@@ -116,9 +136,9 @@ def tick(settings: Settings) -> list[dict]:
             return []
         settled = _iso(_now() - timedelta(minutes=settings.fleet.settle_minutes))
         day_ago = _iso(_now() - timedelta(days=1))
-        items = [row["id"] for row in db.execute(
-            """SELECT i.id FROM items i WHERE i.status = 'open' AND i.lease_holder IS NULL
-                 AND (SELECT max(attached) FROM item_runs WHERE item_id = i.id) <= ?
+        items = [row["id"] for row in db.execute(          # settled: its CI run finished (136), or the backstop
+            f"""SELECT i.id FROM items i WHERE i.status = 'open' AND i.lease_holder IS NULL
+                 AND ((SELECT max(attached) FROM item_runs WHERE item_id = i.id) <= ? OR {COMPLETED})
                  AND (SELECT count(*) FROM leases l WHERE l.item_id = i.id AND l.status != 'done'
                       AND l.started >= ?) < 2
                ORDER BY i.id""", (settled, day_ago))]
@@ -148,6 +168,23 @@ def tick(settings: Settings) -> list[dict]:
         except Refused:
             traceback.print_exc()
     return started
+
+
+def next_due(settings: Settings) -> float | None:
+    """Seconds until something here falls due with no event to announce it: an open item's settle
+    backstop, or an item's lease expiring. None when nothing is waiting on the clock."""
+    if settings.fleet is None:
+        return None
+    settle = settings.fleet.settle_minutes
+    with store.connect(settings.database) as db:
+        dues = [row[0] for row in db.execute(
+            """SELECT (SELECT max(attached) FROM item_runs WHERE item_id = i.id) FROM items i
+               WHERE i.status = 'open' AND i.lease_holder IS NULL""") if row[0]]
+        dues = [_iso(datetime.fromisoformat(d) + timedelta(minutes=settle)) for d in dues]
+        dues += [row[0] for row in db.execute("SELECT lease_expires FROM items WHERE lease_expires IS NOT NULL")]
+    future = [(datetime.fromisoformat(d) - _now()).total_seconds() for d in dues]
+    future = [s for s in future if s > 0]
+    return max(1.0, min(future) + 1) if future else None
 
 
 # --- one lease --------------------------------------------------------------------------------------

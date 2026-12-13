@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 from pydantic import AnyHttpUrl
 
 from .. import __version__
-from . import agents, intake, lessons, queries, runs, store, tools, issues
+from . import agents, intake, lessons, queries, runs, store, tools, issues, events, webhooks
 from .settings import Settings
 
 MAX_PUSH = 32 * 1024 * 1024
@@ -107,6 +107,20 @@ def build(settings: Settings) -> MCPServer:
         except intake.Invalid as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    @server.custom_route("/lease/ended", methods=["POST"])
+    async def lease_ended(request: Request) -> JSONResponse:
+        """An agent's last word (134): wakes the dispatcher to close its lease now. It carries no
+        data - the dispatcher checks the unit itself - and any live token with read may ring it."""
+        token = _bearer(request)
+
+        def known() -> bool:
+            with store.connect(settings.database) as db:
+                return store.check_token(db, token, "read") is not None
+        if not token or not await run_in_threadpool(known):
+            return JSONResponse({"error": "a token with the read scope is needed"}, status_code=401)
+        events.BUS.post("lease")
+        return JSONResponse({"status": "noted"}, status_code=202)
+
     @server.custom_route("/api/situation", methods=["GET"])
     async def situation(request: Request) -> JSONResponse:
         q = request.query_params
@@ -140,7 +154,10 @@ def transport_security(settings: Settings) -> TransportSecuritySettings:
 def serve(settings: Settings) -> None:
     import uvicorn
     
+    events.Watcher(settings.database).start()
     runs.Worker(settings).start()
+    if settings.github is not None and settings.github.webhook_secret_file is not None:
+        webhooks.Listener(settings).start()
     if settings.github is not None:
         lessons.Filer(settings).start()
         issues.Syncer(settings).start()

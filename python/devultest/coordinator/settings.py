@@ -31,6 +31,8 @@ class GitHubSettings:
     devultest_repository: str     # owner/name - where lessons for devulTest's generic half go
     api_url: str = "https://api.github.com"
     judges: tuple[str, ...] = ()  # GitHub logins whose /verdict and /check comments count (131)
+    webhook_secret_file: Path | None = None   # the App's webhook secret: with it, the listener starts (135)
+    webhook_port: int = 8766      # the listener's local port - the one Tailscale Funnel exposes
 
 @dataclass(frozen=True)
 class Profile:
@@ -106,7 +108,9 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
         g = _Table(top.table("github"), "[github]")
         github = GitHubSettings(g.whole("app_id"), Path(g.string("private_key")),
                                 g.string("devultest_repository"), g.string("api_url", "https://api.github.com"),
-                                tuple(j.lower() for j in g.strings("judges", ())))
+                                tuple(j.lower() for j in g.strings("judges", ())),
+                                Path(secret) if (secret := g.string("webhook_secret_file", "")) else None,
+                                g.whole("webhook_port", 8766))
         g.done()
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github.devultest_repository):
             raise SetupError(f"{path}: [github] devultest_repository '{github.devultest_repository}' is not owner/name")

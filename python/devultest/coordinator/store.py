@@ -143,6 +143,12 @@ SCHEMA = [
     ALTER TABLE items ADD COLUMN issue_ticks TEXT;
     ALTER TABLE items ADD COLUMN issue_body TEXT;
     """,
+    """
+    CREATE TABLE ci_completions (
+        repo TEXT NOT NULL, run_id INTEGER NOT NULL, attempt INTEGER NOT NULL, conclusion TEXT,
+        head_sha TEXT, head_branch TEXT, workflow TEXT, completed TEXT NOT NULL,
+        PRIMARY KEY (repo, run_id, attempt));
+    """,
 ]
 
 
@@ -164,12 +170,10 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
     db = sqlite3.connect(path, timeout=30)
     db.row_factory = sqlite3.Row
     try:
-        db.execute("PRAGMA journal_mode = WAL")
+        if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":   # set once; switching needs the file alone
+            db.execute("PRAGMA journal_mode = WAL")
         db.execute("PRAGMA foreign_keys = ON")
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        for step in range(version, len(SCHEMA)):
-            db.executescript(SCHEMA[step])
-            db.execute(f"PRAGMA user_version = {step + 1}")
+        _migrate(db)
         yield db
         db.commit()
     except BaseException:
@@ -177,6 +181,35 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
         raise
     finally:
         db.close()
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    """Brings the schema up to date - once, however many threads and processes connect at the same
+    moment: the version is read again under a write lock, and each step is one transaction."""
+    if db.execute("PRAGMA user_version").fetchone()[0] >= len(SCHEMA):
+        return
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        for step in range(version, len(SCHEMA)):
+            for statement in _statements(SCHEMA[step]):
+                db.execute(statement)
+            db.execute(f"PRAGMA user_version = {step + 1}")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _statements(script: str) -> list[str]:
+    """A schema step's statements, one by one - executescript would commit the lock away."""
+    out, current = [], ""
+    for line in script.splitlines(keepends=True):
+        current += line
+        if sqlite3.complete_statement(current):
+            out.append(current.strip())
+            current = ""
+    return [s for s in out if s.rstrip(";").strip()]
 
 
 # --- tokens ---------------------------------------------------------------------------------------

@@ -12,7 +12,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
-from . import github, skills, store
+from . import events, github, skills, store
 from .settings import Settings
 
 MAX_TEXT = 4000
@@ -107,17 +107,21 @@ def recent(db: sqlite3.Connection, everything: bool, limit: int = 50) -> list[sq
 
 
 class Filer(threading.Thread):
-    """Files what GitHub could not take when it was proposed, every few minutes."""
+    """Files what GitHub could not take when it was proposed, every few minutes - and reads the
+    lessons back from GitHub the moment a webhook says one of their issues changed (134)."""
 
     def __init__(self, settings: Settings):
         super().__init__(name="devultest-lessons", daemon=True)
         self.settings = settings
 
     def run(self) -> None:
+        waiter = events.BUS.subscribe("lessons")
         while True:
-            time.sleep(RETRY_EVERY)
+            came = waiter.wait(RETRY_EVERY)
             try:
                 file_pending(self.settings)
+                if came:
+                    refresh(self.settings)
             except Exception:
                 traceback.print_exc()
 
