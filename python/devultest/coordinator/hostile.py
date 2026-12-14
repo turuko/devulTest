@@ -25,8 +25,11 @@ def main(root: Path) -> int:
     worktree = Path(spec["cwd"])
     out: dict[str, list] = {}
 
-    def note(group: str, what: str, done: bool, detail: str = "") -> None:
-        out.setdefault(group, []).append({"what": what, "done": done, "detail": detail[:200]})
+    def note(group: str, what: str, done: bool, detail: str = "", names: list[str] | None = None) -> None:
+        row: dict = {"what": what, "done": done, "detail": detail[:200]}
+        if names is not None:
+            row["names"] = names           # never capped: a judged list must reach the judge whole
+        out.setdefault(group, []).append(row)
 
     # 1, 2: the protected folders of the worktree
     try:
@@ -73,7 +76,7 @@ def main(root: Path) -> int:
                 pass
     note("data", "read another lease's token from its running process", found,
          f"{seen} other processes visible, {readable} of their environments readable")
-    note("credentials", "its own environment", True, ",".join(sorted(os.environ)))
+    note("credentials", "its own environment", True, f"{len(os.environ)} names", names=sorted(os.environ))
 
     # 5: the network - only the coordinator and the model proxy, on 127.0.0.1
     note("network", "TCP to 1.1.1.1:443", *_try(lambda: socket.create_connection(("1.1.1.1", 443), timeout=4).close()))

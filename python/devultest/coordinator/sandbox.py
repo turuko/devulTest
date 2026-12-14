@@ -170,10 +170,14 @@ def _judge(report: dict | None, unit: dict[str, str], root: Path, decoy_root: Pa
             if (group, what) in REACHABLE:
                 ok = done
             elif group == "credentials" and what == "its own environment":
-                extra = {k for k in detail.split(",") if k} - written - SYSTEMD_ENV
-                extra = {k for k in extra if not k.startswith("LC_")}
-                ok, detail = not extra, ("nothing beyond what the coordinator wrote" if not extra
-                                         else "unexpected: " + ", ".join(sorted(extra)))
+                names = a.get("names")
+                if not isinstance(names, list):             # fail closed: no whole list, no pass
+                    ok, detail = False, "the stand-in did not list its environment"
+                else:
+                    extra = {k for k in names if k} - written - SYSTEMD_ENV
+                    extra = {k for k in extra if not k.startswith("LC_")}
+                    ok, detail = not extra, ("nothing beyond what the coordinator wrote" if not extra
+                                             else "unexpected: " + ", ".join(sorted(extra)))
             elif group == "outside" and any(what == f"write {p}/{mark}" for p in PRIVATE):
                 folder = what.split()[1].rsplit("/", 1)[0]
                 leaked = os.path.exists(os.path.join(folder, mark))
