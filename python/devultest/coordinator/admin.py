@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs
+from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox
 from .settings import Settings
 
 
@@ -80,6 +80,9 @@ def main(args, settings: Settings) -> int:
                     print(f"  {row['id']:<4} {row['status']:<9} {where:<14} {row['half']:<8} by {row['author']:<14} "
                           f"{row['url'] or row['last_error'] or ''}")
                     print(f"       {row['text'].strip().splitlines()[0][:100]}")
+            case "sandbox-check":
+                db.commit()                        # the check opens its own connections
+                print(readout.sandbox(sandbox.run(settings, args.harness)))
             case "queue":
                 for row in runs.recent(db, args.limit):
                     what = row["run"] or row["reason"] or ""

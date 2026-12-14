@@ -153,6 +153,20 @@ def work_item(i: dict) -> str:
     return "\n".join(out)
 
 
+def sandbox(report: dict) -> str:
+    """The sandbox check, attempt by attempt: each thing a hostile agent tried, and what came of it."""
+    out = [f"sandbox check {report['run']} - harness {report['harness']}, unit {report['unit']}, "
+           f"ran as uid {report.get('uid')}: " + ("PASSED" if report["passed"] else "FAILED")]
+    group = None
+    for r in report["rows"]:
+        if r["group"] != group:
+            group = r["group"]
+            out.append(f"  {group}")
+        mark = "info" if not r["judged"] else ("ok  " if r["ok"] else "FAIL")
+        out.append(f"    {mark}  {r['what']:<48} {r['detail']}")
+    return "\n".join(out)
+
+
 def verdict(v: dict) -> str:
     """A verdict and how each result on its item scores against it."""
     out = [f"  verdict by {v['by']} ({v['source']}), {v['created']}: {v['classification']} / {v['recommendation']}"

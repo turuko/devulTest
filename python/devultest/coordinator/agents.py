@@ -194,6 +194,11 @@ def launch(settings: Settings, item_id: int, profile_name: str, started_by: str)
     profile = settings.profiles.get(profile_name)
     if profile is None or not profile.enabled:
         raise Refused(f"no enabled profile called '{profile_name}'")
+    if settings.fleet is not None and settings.fleet.require_sandbox_check:
+        from . import sandbox                      # sandbox uses agents; asked here, as each agent starts
+        ok, why = sandbox.passed(settings, profile.harness)
+        if not ok:
+            raise Refused(why)
     with store.connect(settings.database) as db:
         if profile.auth == "api-key" and spent_today(db) >= settings.fleet.daily_usd:
             raise Refused(f"today's spend has reached the cap of ${settings.fleet.daily_usd:.2f}")
@@ -348,7 +353,7 @@ def recent(db, limit: int) -> list:
 
 # --- pieces -----------------------------------------------------------------------------------------
 
-def _unit_active(lease_id: int) -> bool:
+def _unit_active(lease_id: int | str) -> bool:
     return _systemctl("is-active", "--quiet", UNIT.format(lease_id), check=False).returncode == 0
 
 

@@ -61,7 +61,7 @@ class FleetSettings:
     settle_minutes: int = 5
     model_proxy: str = "http://127.0.0.1:8890"   # the key-injecting proxy, which agents are pointed at (155)
     subscription_via_proxy: bool = False         # a subscription token injected too - once proven live
-
+    require_sandbox_check: bool = True           # no agent of a harness that has not passed on this unit (158)
 
 @dataclass(frozen=True)
 class Settings:
@@ -122,7 +122,8 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
     fleet = FleetSettings(f"http://127.0.0.1:{port}", Path(f.string("claude", "/usr/local/bin/claude")),
                           f.string("proxy", "http://127.0.0.1:8888"), Path(key) if key else None,
                           Path(oauth) if oauth else None, f.number("daily_usd", 5.0), f.whole("settle_minutes", 5),
-                          f.string("model_proxy", "http://127.0.0.1:8890"), f.boolean("subscription_via_proxy", False))
+                          f.string("model_proxy", "http://127.0.0.1:8890"), f.boolean("subscription_via_proxy", False),
+                          f.boolean("require_sandbox_check", True))
     f.done()
 
     profiles: dict[str, Profile] = {}
