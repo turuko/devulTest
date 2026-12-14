@@ -4,6 +4,12 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["classification", "confidence", "first_bad", "recommendation", "summary", "evidence"],
+  "allOf": [
+    {
+      "if": {"properties": {"classification": {"const": "baseline_changed"}}, "required": ["classification"]},
+      "then": {"required": ["location"], "properties": {"location": {"minItems": 1}}}
+    }
+  ],
   "properties": {
     "classification": {
       "enum": ["regression", "intended_change", "baseline_changed", "nondeterminism", "environment", "test_bug", "unknown"]
