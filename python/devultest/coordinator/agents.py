@@ -264,7 +264,7 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
                      "and what was noted after it began are hidden from you until you submit. Triage it from the "
                      "evidence as if you were first - do not guess what it said.")
     prompt = "\n\n".join(lines + [skills.render(skill, item["id"])])
-    lease = harnesses.Lease(root, prompt)
+    lease = harnesses.Lease(root, prompt, token)
     mcp = {"mcpServers": {"devultest": {"type": "http", "url": f"{fleet.coordinator_url}/mcp",
                                         "headers": {"Authorization": f"Bearer {token}"}}}}
     _write(private / "mcp.json", json.dumps(mcp), 0o640)

@@ -121,6 +121,25 @@ def build(settings: Settings) -> MCPServer:
         events.BUS.post("lease")
         return JSONResponse({"status": "noted"}, status_code=202)
 
+    @server.custom_route("/lease/model", methods=["POST"])
+    async def lease_model(request: Request) -> JSONResponse:
+        """The model proxy's question (155): is this a live lease's token, and how does that lease
+        pay? Answered from the lease itself - the agent cannot choose another credential."""
+        token = _bearer(request)
+
+        def look() -> dict | None:
+            with store.connect(settings.database) as db:
+                name = store.check_token(db, token, "read")
+                if name is None:
+                    return None
+                row = db.execute("SELECT id, auth FROM leases WHERE token_name = ? AND status IN ('starting', 'running')",
+                                 (name,)).fetchone()
+                return {"lease": row["id"], "auth": row["auth"]} if row is not None else None
+        found = await run_in_threadpool(look) if token else None
+        if found is None:
+            return JSONResponse({"error": "not the token of a live lease"}, status_code=401)
+        return JSONResponse(found)
+
     @server.custom_route("/api/situation", methods=["GET"])
     async def situation(request: Request) -> JSONResponse:
         q = request.query_params

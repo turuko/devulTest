@@ -17,7 +17,8 @@ class Lease:
     """One lease's folder: what every harness gets, whatever it is."""
     root: Path
     prompt: str
-
+    token: str = ""                     # the lease's own token: MCP, and the model proxy in place of a key
+    
     @property
     def private(self) -> Path:          # spec, MCP config, credentials - never the agent's to read
         return self.root / "private"
@@ -81,14 +82,22 @@ class ClaudeCode:
         return argv
 
     def env(self, fleet: FleetSettings, profile: Profile, lease: Lease) -> dict[str, str]:
+        """The model reached through the coordinator's proxy, with the lease token where the key would
+        be - no credential enters the unit (155). A subscription keeps its own token until its
+        injection is proven (`[fleet] subscription_via_proxy`)."""
         api = profile.auth == "api-key"
-        secret = fleet.api_key_file if api else fleet.oauth_token_file
-        if secret is None:
+        common = {"CLAUDE_CONFIG_DIR": str(lease.root / "claude"), "HOME": str(lease.root / "home"),
+                  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
+                  "NO_PROXY": "127.0.0.1,localhost"}
+        if api or fleet.subscription_via_proxy:
+            if not lease.token:
+                raise ValueError(f"lease for profile {profile.name} has no token for the model proxy")
+            return {**common, "ANTHROPIC_BASE_URL": fleet.model_proxy,
+                    "ANTHROPIC_API_KEY" if api else "CLAUDE_CODE_OAUTH_TOKEN": lease.token}
+        if fleet.oauth_token_file is None:
             raise ValueError(f"profile {profile.name} has no credentials file")
-        return {"ANTHROPIC_API_KEY" if api else "CLAUDE_CODE_OAUTH_TOKEN": secret.read_text(encoding="utf-8").strip(),
-                "HTTPS_PROXY": fleet.proxy, "HTTP_PROXY": fleet.proxy, "NO_PROXY": "127.0.0.1,localhost",
-                "CLAUDE_CONFIG_DIR": str(lease.root / "claude"), "HOME": str(lease.root / "home"),
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
+        return {**common, "CLAUDE_CODE_OAUTH_TOKEN": fleet.oauth_token_file.read_text(encoding="utf-8").strip(),
+                "HTTPS_PROXY": fleet.proxy, "HTTP_PROXY": fleet.proxy}
 
     def outcome(self, output: dict, stderr: str, auth: str) -> Outcome:
         result = str(output.get("result") or "")
@@ -107,8 +116,6 @@ HARNESSES: dict[str, Harness] = {h.name: h for h in (ClaudeCode(),)}
 
 def get(name: str) -> Harness:
     return HARNESSES[name]
-
-
 
 
 def canonical(model: str | None) -> str | None:

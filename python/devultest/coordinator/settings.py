@@ -54,11 +54,13 @@ class Profile:
 class FleetSettings:
     coordinator_url: str          # how an agent on this machine reaches the coordinator
     claude: Path = Path("/usr/local/bin/claude")
-    proxy: str = "http://127.0.0.1:8888"
-    api_key_file: Path | None = None
+    proxy: str = "http://127.0.0.1:8888"   # tinyproxy: the subscription's way out while its token is in the unit
+    api_key_file: Path | None = None      # no longer read here: the model proxy holds the key (155)
     oauth_token_file: Path | None = None
     daily_usd: float = 5.0
     settle_minutes: int = 5
+    model_proxy: str = "http://127.0.0.1:8890"   # the key-injecting proxy, which agents are pointed at (155)
+    subscription_via_proxy: bool = False         # a subscription token injected too - once proven live
 
 
 @dataclass(frozen=True)
@@ -119,7 +121,8 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
     key, oauth = f.string("api_key_file", ""), f.string("oauth_token_file", "")
     fleet = FleetSettings(f"http://127.0.0.1:{port}", Path(f.string("claude", "/usr/local/bin/claude")),
                           f.string("proxy", "http://127.0.0.1:8888"), Path(key) if key else None,
-                          Path(oauth) if oauth else None, f.number("daily_usd", 5.0), f.whole("settle_minutes", 5))
+                          Path(oauth) if oauth else None, f.number("daily_usd", 5.0), f.whole("settle_minutes", 5),
+                          f.string("model_proxy", "http://127.0.0.1:8890"), f.boolean("subscription_via_proxy", False))
     f.done()
 
     profiles: dict[str, Profile] = {}
@@ -135,9 +138,9 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
         where = f"{path}: [profiles.{name}]"
         if profile.harness not in HARNESSES:
             raise SetupError(f"{where}: harness '{profile.harness}' - one of {', '.join(HARNESSES)}")
-        if auth == "api-key" and (profile.budget_usd is None or fleet.api_key_file is None):
-            raise SetupError(f"{where}: an api-key profile needs budget_usd, and [fleet] api_key_file")
-        if auth == "subscription" and fleet.oauth_token_file is None:
+        if auth == "api-key" and profile.budget_usd is None:
+            raise SetupError(f"{where}: an api-key profile needs budget_usd")
+        if auth == "subscription" and fleet.oauth_token_file is None and not fleet.subscription_via_proxy:
             raise SetupError(f"{where}: a subscription profile needs [fleet] oauth_token_file")
         if auth not in ("api-key", "subscription"):
             raise SetupError(f"{where}: auth is 'api-key' or 'subscription'")

@@ -87,6 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path,
                    help="the coordinator's config (default /etc/devultest/coordinator.toml)")
     p.set_defaults(handler=_serve)
+    
+    
+    p = commands.add_parser("model-proxy", help="the key-injecting model proxy agents reach the model through")
+    p.add_argument("--port", type=int, default=8890)
+    p.add_argument("--upstream", default="https://api.anthropic.com", help="the provider's API")
+    p.add_argument("--coordinator", default="http://127.0.0.1:8765", help="asked whether a token is a live lease")
+    p.add_argument("--api-key-file", type=Path, help="the API key - readable by this service's user alone")
+    p.add_argument("--oauth-token-file", type=Path, help="the subscription token, when it is injected too")
+    p.set_defaults(handler=_model_proxy)
 
     p = commands.add_parser("push", help="send a run to the coordinator")
     p.add_argument("run", nargs="?", help="a run id (default: the latest)")
@@ -319,6 +328,14 @@ def _serve(args) -> int:
         raise SetupError("the coordinator needs its extra: pip install 'devultest[coordinator]' "
                          f"({e.name} is not installed)") from e
     server.serve(settings.load(args.config or settings.DEFAULT_PATH))
+    return EXIT_CLEAN
+
+
+def _model_proxy(args) -> int:
+    from .coordinator import model_proxy
+    if args.api_key_file is None and args.oauth_token_file is None:
+        raise SetupError("give the proxy a credential: --api-key-file and/or --oauth-token-file")
+    model_proxy.Proxy(args.port, args.upstream, args.coordinator, args.api_key_file, args.oauth_token_file).serve()
     return EXIT_CLEAN
 
 
