@@ -3,6 +3,7 @@ judges each, and writes the run's manifest."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -56,7 +57,14 @@ def _git(root: Path, *args: str) -> str | None:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+GIT_ENV = "DEVULTEST_GIT"         # the commit's facts, for a tree with no .git (the coordinator's runs)
+
+
 def git_info(root: Path) -> dict:
+    given = os.environ.get(GIT_ENV)
+    if given:
+        facts = json.loads(given)
+        return {k: facts.get(k) for k in ("commit", "short", "branch", "dirty")}
     status = _git(root, "status", "--porcelain")
     return {"commit": _git(root, "rev-parse", "HEAD"),
             "short": _git(root, "rev-parse", "--short", "HEAD"),

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import Refused
-from . import events, harnesses, runs, skills, store, work
+from . import events, harnesses, runs, skills, store, untrusted, work
 from .settings import Profile, Settings
 
 UNIT = "devultest-agent@{}.service"
@@ -298,9 +298,9 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
     """Records how a lease ended and takes it apart: the token revoked, the item released if the
     agent did not finish it, the credentials and worktree removed, the transcript kept."""
     root = lease_root(settings) / str(lease_id)
-    ended = _read_json(root / "exit.json") or {}
-    output = _read_json(root / "output.json") or {}
-    stderr = (root / "stderr.log").read_text(encoding="utf-8", errors="replace")[-2000:] if (root / "stderr.log").is_file() else ""
+    ended = untrusted.read_json(root / "exit.json", 1 << 16) or {}         # written in the unit: hostile input (166)
+    output = untrusted.read_json(root / "output.json", 4 << 20) or {}
+    stderr = untrusted.tail_text(root / "stderr.log", 2000)
     with store.connect(settings.database) as db:
         lease = db.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
         result = db.execute("SELECT id FROM results WHERE item_id = ? AND author = ? ORDER BY id DESC LIMIT 1",
@@ -367,10 +367,3 @@ def _systemctl(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 def _write(path: Path, text: str, mode: int) -> None:
     path.write_text(text, encoding="utf-8")
     os.chmod(path, mode)
-
-
-def _read_json(path: Path) -> dict | None:
-    try:
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-    except (OSError, ValueError):
-        return None

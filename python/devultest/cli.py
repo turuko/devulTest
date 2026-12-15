@@ -190,8 +190,10 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--recommendation")
     w.add_argument("--commit", help="the first bad commit, if known")
     w.add_argument("--note", default="")
-    q = fleet.add_parser("sandbox-check", help="prove the agent unit against a hostile stand-in with a full shell")
-    q.add_argument("--harness", default="claude-code", help="whose environment it runs with (claude-code)")
+    q = fleet.add_parser("sandbox-check", help="prove a unit against a hostile stand-in with a full shell")
+    q.add_argument("--harness", default="claude-code", help="whose environment an agent's check runs with (claude-code)")
+    q.add_argument("--unit", choices=("agent", "run"), default="agent",
+                   help="the agent's unit (devultest-agent@) or the run's (devultest-run@)")
     w = items.add_parser("baseline", help="open the baseline PR an accept_baseline verdict wants, now")
     w.add_argument("id", type=int)
     p.set_defaults(handler=_fleet)

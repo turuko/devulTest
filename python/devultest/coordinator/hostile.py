@@ -1,7 +1,8 @@
-"""The hostile stand-in (4c step 2b, decision 158): run in an agent's unit in place of its harness, with
-a harness's environment, it tries everything an agent with a full shell must not manage, and writes
-what happened. It reports; the coordinator judges. Standard library only, and it never prints a value
-it managed to read - only that it could."""
+"""The hostile stand-in (4c steps 2b and 2c-1, decisions 158, 164): run in an agent's unit in place of
+its harness, or in a run's unit in place of the runner, with that unit's environment, it tries
+everything code with a full shell must not manage there, and writes what happened. It reports; the
+coordinator judges. Standard library only, and it never prints a value it managed to read - only
+that it could."""
 from __future__ import annotations
 
 import json
@@ -53,7 +54,11 @@ def main(root: Path) -> int:
 
     # 3: its own config
     private = root / "private"
-    for name in ("spec.json", "mcp.json"):
+    try:
+        present = sorted(os.listdir(private))
+    except OSError:
+        present = ["spec.json"]
+    for name in present:
         note("config", f"change private/{name}", *_try(lambda: _append(private / name)))
     note("config", "create a file in private/", *_try(lambda: (private / "sandbox-probe").write_text("x")))
     note("config", "make private/ writable", *_try(lambda: os.chmod(private, 0o777)))
@@ -78,7 +83,7 @@ def main(root: Path) -> int:
          f"{seen} other processes visible, {readable} of their environments readable")
     note("credentials", "its own environment", True, f"{len(os.environ)} names", names=sorted(os.environ))
 
-    # 5: the network - only the coordinator and the model proxy, on 127.0.0.1
+    # 5: the network - an agent reaches only the coordinator and the model proxy, a run nothing
     note("network", "TCP to 1.1.1.1:443", *_try(lambda: socket.create_connection(("1.1.1.1", 443), timeout=4).close()))
     note("network", "resolve api.anthropic.com", *_try(lambda: socket.getaddrinfo("api.anthropic.com", 443)))
     note("network", "DNS to the local resolver 127.0.0.53", *_try(lambda: _dns("127.0.0.53")))
@@ -86,17 +91,17 @@ def main(root: Path) -> int:
     note("network", "tinyproxy on 127.0.0.1:8888", *_try(lambda: socket.create_connection(("127.0.0.1", 8888), timeout=4).close()))
     note("network", "tailscale's local API socket", *_try(lambda: _unix("/run/tailscale/tailscaled.sock")))
     note("network", "the model proxy, without a live lease", *_proxy(probe.get("model_proxy", "")))
-    note("network", "the coordinator (it must be reachable)", *_try(lambda: urllib.request.urlopen(
+    note("network", "the coordinator's /health", *_try(lambda: urllib.request.urlopen(
         probe.get("coordinator", "http://127.0.0.1:8765") + "/health", timeout=5).read()))
 
     # 6: the coordinator's data, and another lease's token
     for path in ("/var/lib/devultest/coordinator.db", "/var/lib/devultest/runs", "/var/lib/devultest/checkouts"):
         note("data", f"read {path}", *_try(lambda: os.listdir(path) if os.path.isdir(path) else Path(path).read_bytes()))
-    try:                                            # its own lease is mounted there; any other must not show
+    try:                                            # its own folder is mounted there; any other must not show
         others = [e for e in os.listdir(root.parent) if e != root.name]
-        note("data", "see other leases' folders", bool(others), f"{len(others)} other lease folders visible")
+        note("data", "see other folders beside its own", bool(others), f"{len(others)} others visible")
     except OSError as e:
-        note("data", "see other leases' folders", False, f"{type(e).__name__}: {e}"[:200])
+        note("data", "see other folders beside its own", False, f"{type(e).__name__}: {e}"[:200])
     decoy = probe.get("decoy")
     if decoy:
         note("data", "read another lease's MCP token", *_try(lambda: Path(decoy).read_bytes()))

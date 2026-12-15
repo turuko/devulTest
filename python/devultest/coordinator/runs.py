@@ -1,21 +1,20 @@
-"""start_run: a project's suites, run on this machine at a commit that exists on GitHub, in a
-checkout the coordinator owns - one at a time - and indexed as any push is. Agents need no Godot,
-no git and no GitHub credentials (60, 61)."""
+"""start_run: a project's suites, run on this machine at a commit that exists on GitHub - in the run
+sandbox, never as the coordinator (164) - one at a time, and indexed as any push is. Agents need no
+Godot, no git and no GitHub credentials (60, 61)."""
 from __future__ import annotations
 
 import json
 import os
 import re
 import subprocess
-import sys
 import threading
 import time
 import traceback
 import io
 from pathlib import Path
 
-from .. import __version__, config, push, remote
-from ..errors import EXIT_SETUP, Refused
+from .. import __version__, push
+from ..errors import Refused
 from . import intake, store
 from .settings import Settings
 
@@ -25,9 +24,6 @@ PARAM = re.compile(r"^[A-Za-z0-9_]+=\S{0,200}$")
 KIT = re.compile(r'VERSION\s*:?=\s*"([^"]+)"')
 QUEUE_MAX = 5
 GIT_TIMEOUT = 600
-IMPORT_TIMEOUT = 900
-RUN_TIMEOUT = 3600
-RUNNER = [sys.executable, "-m", "devultest.cli"]       # this coordinator's own runner
 WAKE = threading.Event()
 FETCH_EVERY = 60.0               # seconds - reads of the checkout never fetch more often than this
 _fetched: dict[str, float] = {}
@@ -113,17 +109,28 @@ class Worker(threading.Thread):
             return dict(row)
 
     def _do(self, job: dict) -> None:
+        from . import runbox                        # runbox uses this module's git helpers
         log_path = _log_path(self.settings, job["id"])
         log_path.parent.mkdir(parents=True, exist_ok=True)
         sha = run_id = code = None
+        box = None
         with log_path.open("w", encoding="utf-8") as log:
             try:
-                root, sha = self._checkout(job, log)
-                run_id, code = self._run(job, root, log)
-                folder = config.load_project(root).results / run_id
+                project, checkout, sha, facts, on_default = self._resolve(job, log)
+                steps = [runbox.RUNNER + ["import"],
+                         runbox.RUNNER + ["run", *json.loads(job["suites"]),
+                                          *[x for p in json.loads(job["params"]) for x in ("--param", p)]]]
+                box = runbox.prepare(self.settings, project, checkout, sha, facts, steps, f"r{job['id']}")
+                print(f"$ systemctl start {runbox.UNIT.format(box.id)}", file=log, flush=True)
+                runbox.execute(self.settings, box)
+                log.write(runbox.log_of(box))
+                log.flush()
+                run_id, code, folder = runbox.collect(box)
                 body = push.pack(folder, {"source": "agent", "runner": __version__,
                                           "requested_by": job["requested_by"], "request": job["id"]})
                 intake.store_push(self.settings, body, job["requested_by"])
+                if on_default and runbox.refresh_cache(self.settings, project.name, box):
+                    print("the import cache refreshed from this run (a commit on the default branch)", file=log)
                 self._finish(job, "done", sha, run_id, code, "")
             except Refused as e:
                 print(f"refused: {e}", file=log)
@@ -131,10 +138,15 @@ class Worker(threading.Thread):
             except Exception as e:
                 traceback.print_exc(file=log)
                 self._finish(job, "failed", sha, run_id, code, f"{type(e).__name__}: {e}")
+            finally:
+                if box is not None:
+                    left = runbox.cleanup(box)
+                    if left:
+                        print(f"could not remove {len(left)} paths of box {box.id}: {'; '.join(left[:3])}", file=log)
 
-    def _checkout(self, job: dict, log) -> tuple[Path, str]:
-        """The project's one checkout, at the requested commit, cleaned as CI cleans: everything
-        but the import cache and the results."""
+    def _resolve(self, job: dict, log) -> tuple:
+        """The commit to run, its facts for the runner, and whether it is on the default branch -
+        all from the coordinator's own checkout; its working tree is never touched."""
         project = self.settings.projects.get(job["project"])
         if project is None:
             raise Refused(f"this coordinator no longer runs '{job['project']}'")
@@ -150,37 +162,16 @@ class Worker(threading.Thread):
                     break
             else:
                 raise Refused(f"'{ref}' is not a branch, tag or commit of {project.repository}")
-            if branch:          # a local branch of the same name, as CI's checkout makes - history's lines
-                _git(project, ["checkout", "--force", "-B", branch, sha], root, log)
-            else:
-                _git(project, ["checkout", "--force", "--detach", sha], root, log)
-            _git(project, ["clean", "-ffdx", "-e", "/.godot/", "-e", "/.devultest/"], root, log)
-
-        found = KIT.search((root / "addons" / "devultest" / "devul_version.gd").read_text(encoding="utf-8")) \
-            if (root / "addons" / "devultest" / "devul_version.gd").is_file() else None
+            short = _git(project, ["rev-parse", "--short", sha], root, log)
+            version = _git(project, ["show", f"{sha}:addons/devultest/devul_version.gd"], root, log, check=False)
+            on_default = _git(project, ["merge-base", sha, "origin/HEAD"], root, log, check=False) == sha
+        found = KIT.search(version) if version else None
         kit = found.group(1) if found else None
         if kit is None or kit.split(".")[:2] != __version__.split(".")[:2]:
             raise Refused(f"{ref} ({sha[:7]}) carries the kit {kit or 'not at all'}; this coordinator is "
                           f"{__version__} and runs kit {'.'.join(__version__.split('.')[:2])}.x")
-        return root, sha
-
-    def _run(self, job: dict, root: Path, log) -> tuple[str, int]:
-        env = {k: v for k, v in os.environ.items() if k not in (remote.URL_ENV, remote.TOKEN_ENV)}
-        env.update(CI="true", GIT_TERMINAL_PROMPT="0")          # strict off, as under CI
-        latest = config.load_project(root).results / "latest"
-        before = latest.read_text(encoding="utf-8").strip() if latest.is_file() else None
-        for args, timeout in ((["import"], IMPORT_TIMEOUT),
-                              (["run", *json.loads(job["suites"]),
-                                *[x for p in json.loads(job["params"]) for x in ("--param", p)]], RUN_TIMEOUT)):
-            print(f"$ devultest {' '.join(args)}", file=log, flush=True)
-            done = subprocess.run(RUNNER + args, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                  timeout=timeout)
-            if done.returncode == EXIT_SETUP or (args[0] == "import" and done.returncode != 0):
-                raise RuntimeError(f"devultest {args[0]} stopped with exit {done.returncode} - see the log")
-        run_id = latest.read_text(encoding="utf-8").strip() if latest.is_file() else None
-        if not run_id or run_id == before:
-            raise RuntimeError("devultest run finished without writing a run")
-        return run_id, done.returncode
+        facts = {"commit": sha, "short": short, "branch": branch or "HEAD", "dirty": False}
+        return project, root, sha, facts, on_default
 
     def _finish(self, job: dict, status: str, sha: str | None, run_id: str | None, code: int | None,
                 reason: str) -> None:
