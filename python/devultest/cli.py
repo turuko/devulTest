@@ -194,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--harness", default="claude-code", help="whose environment an agent's check runs with (claude-code)")
     q.add_argument("--unit", choices=("agent", "run"), default="agent",
                    help="the agent's unit (devultest-agent@) or the run's (devultest-run@)")
+    q.add_argument("--trial", action="store_true",
+                   help="the edit trial instead: a real agent of --profile edits, tries a protected file and tests its patch")
+    q.add_argument("--profile", default="sonnet-api", help="the trial's profile (sonnet-api)")
+    q.add_argument("--item", type=int, help="the work item whose commit the trial works on (the newest)")
+    q.add_argument("--suite", action="append", default=[], help="a suite the trial's patched run runs (all if none)")
     w = items.add_parser("baseline", help="open the baseline PR an accept_baseline verdict wants, now")
     w.add_argument("id", type=int)
     p.set_defaults(handler=_fleet)
@@ -401,7 +406,7 @@ def _check(args) -> int:
     kit = project.root / "addons" / sync.ADDON
     if kit.is_dir():
         have = sync.addon_version(kit)
-        note = "" if have == __version__ else f" - this devultest is {__version__}: run devultest sync"
+        note = "" if sync.same_line(have, __version__) else f" - this devultest is {__version__}: run devultest sync"
         print(f"kit        {have} in the project{note}")
     else:
         print("kit        not in the project - run devultest sync")

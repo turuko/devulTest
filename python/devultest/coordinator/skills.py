@@ -49,6 +49,7 @@ def load(settings: Settings, project: str, name: str) -> dict:
     return {"name": name, "description": meta.get("description", ""),
             "version": f"{__version__}+{digest}" + (f".{commit[:7]}" if commit else ""),
             "tools": meta.get("allowed-tools", "").split(), "procedure": body.strip(),
+            "edits": meta.get("edits", "false").lower() == "true",     # may its agent edit the worktree (168)
             "project_notes": notes.strip(), "guide": "\n\n".join(t.strip() for t in (generic_guide, guide) if t.strip()),
             "result_schema": schema}
 

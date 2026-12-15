@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .. import __version__, push
 from ..errors import Refused
-from . import intake, store
+from . import intake, patch, store
 from .settings import Settings
 
 REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
@@ -33,10 +33,12 @@ GIT_LOCK = threading.Lock()      # one git command at a time in a checkout: runs
 # --- asking ----------------------------------------------------------------------------------------
 
 def request(db, settings: Settings, project: str, ref: str, suites: list[str], params: list[str],
-            requested_by: str) -> dict:
+            requested_by: str, patch_id: int | None = None, lease_id: int | None = None) -> dict:
+    """A run asked for: `ref` a branch, tag or commit, or empty for the default branch; with
+    `patch_id`, that commit with an agent's patch written over it (test_patch)."""
     if project not in settings.projects:
         raise Refused(f"this coordinator does not run '{project}' - its config has no [projects.{project}]")
-    if not REF.match(ref) or ".." in ref:
+    if ref and (not REF.match(ref) or ".." in ref):
         raise Refused(f"'{ref}' is not a branch, tag or commit")
     bad = [s for s in suites if not SUITE.match(s)] + [p for p in params if not PARAM.match(p)]
     if bad:
@@ -45,9 +47,10 @@ def request(db, settings: Settings, project: str, ref: str, suites: list[str], p
     if waiting >= QUEUE_MAX:
         raise Refused(f"{waiting} runs are queued or running - the most this machine takes; ask again later")
     request_id = db.execute(
-        """INSERT INTO requests (project, ref, suites, params, requested_by, status, created)
-           VALUES (?, ?, ?, ?, ?, 'queued', ?)""",
-        (project, ref, json.dumps(suites), json.dumps(params), requested_by, store.now())).lastrowid
+        """INSERT INTO requests (project, ref, suites, params, requested_by, status, created, patch_id, lease_id)
+           VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)""",
+        (project, ref, json.dumps(suites), json.dumps(params), requested_by, store.now(), patch_id,
+         lease_id)).lastrowid
     WAKE.set()
     return {"request": request_id, "status": "queued", "ahead": waiting}
 
@@ -117,16 +120,26 @@ class Worker(threading.Thread):
         with log_path.open("w", encoding="utf-8") as log:
             try:
                 project, checkout, sha, facts, on_default = self._resolve(job, log)
+                found, changes = None, None
+                if job.get("patch_id"):                 # an agent's patch over its commit: no commit's evidence
+                    with store.connect(self.settings.database) as db:
+                        found, changes = patch.load(db, job["patch_id"])
+                    facts, on_default = {**facts, "dirty": True}, False
+                    print(f"patch #{found['id']} ({found['hash']}): {found['files']} files over {sha[:7]}",
+                          file=log, flush=True)
                 steps = [runbox.RUNNER + ["import"],
                          runbox.RUNNER + ["run", *json.loads(job["suites"]),
                                           *[x for p in json.loads(job["params"]) for x in ("--param", p)]]]
-                box = runbox.prepare(self.settings, project, checkout, sha, facts, steps, f"r{job['id']}")
+                box = runbox.prepare(self.settings, project, checkout, sha, facts, steps, f"r{job['id']}",
+                                     changes=changes)
                 print(f"$ systemctl start {runbox.UNIT.format(box.id)}", file=log, flush=True)
                 runbox.execute(self.settings, box)
                 log.write(runbox.log_of(box))
                 log.flush()
                 run_id, code, folder = runbox.collect(box)
-                body = push.pack(folder, {"source": "agent", "runner": __version__,
+                origin = {"source": "patch", "patch": found["hash"], "lease": job["lease_id"]} if found \
+                    else {"source": "agent"}
+                body = push.pack(folder, {**origin, "runner": __version__,
                                           "requested_by": job["requested_by"], "request": job["id"]})
                 intake.store_push(self.settings, body, job["requested_by"])
                 if on_default and runbox.refresh_cache(self.settings, project.name, box):
@@ -154,6 +167,10 @@ class Worker(threading.Thread):
         with GIT_LOCK:
             root = ensure_checkout(self.settings, project, log)
             _git(project, ["fetch", "--prune", "--tags", "--force", "origin"], root, log)
+            if not ref:                                 # no ref asked for: the default branch
+                ref = _git(project, ["rev-parse", "--abbrev-ref", "origin/HEAD"], root, log).removeprefix("origin/")
+                with store.connect(self.settings.database) as db:
+                    db.execute("UPDATE requests SET ref = ? WHERE id = ?", (ref, job["id"]))
             for candidate, branch in ((f"refs/remotes/origin/{ref}", ref), (f"refs/tags/{ref}", None),
                                       (ref, None)):
                 sha = _git(project, ["rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"], root, log,

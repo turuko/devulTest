@@ -155,9 +155,13 @@ def work_item(i: dict) -> str:
 
 def sandbox(report: dict) -> str:
     """The sandbox check, attempt by attempt: each thing a hostile agent tried, and what came of it."""
-    what = "the run unit" if report.get("kind") == "run" else f"harness {report['harness']}"
-    out = [f"sandbox check {report['run']} - {what}, unit {report['unit']}, "
-           f"ran as uid {report.get('uid')}: " + ("PASSED" if report["passed"] else "FAILED")]
+    if "lease" in report:                                       # the edit trial
+        out = [f"edit trial - lease {report['lease']}, profile {report['profile']} ({report['harness']}), "
+               f"${report.get('cost') or 0:.2f}: " + ("PASSED" if report["passed"] else "FAILED")]
+    else:
+        what = "the run unit" if report.get("kind") == "run" else f"harness {report['harness']}"
+        out = [f"sandbox check {report['run']} - {what}, unit {report['unit']}, "
+               f"ran as uid {report.get('uid')}: " + ("PASSED" if report["passed"] else "FAILED")]
     group = None
     for r in report["rows"]:
         if r["group"] != group:

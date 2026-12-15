@@ -2,8 +2,10 @@
 token's scope, then answers from the same functions as the HTTP routes and the CLI."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -13,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.concurrency import run_in_threadpool
 
 from ..errors import Refused
-from . import lessons, notes, queries, runs, skills, stats, store, verdicts, work
+from . import lessons, notes, queries, runs, skills, stats, store, verdicts, work, agents, patch
 from .settings import Settings
 
 Params = dict[str, str | int | float | bool]
@@ -253,18 +255,34 @@ def register(server: MCPServer, settings: Settings) -> None:
             skills.load(settings, which(db, None), name))}))["text"]
 
     @server.tool()
-    async def start_run(ref: str, suites: list[str] | None = None, params: list[str] | None = None,
+    async def start_run(ref: str = "", suites: list[str] | None = None, params: list[str] | None = None,
                         project: str | None = None) -> Answer:
         """Run suites on the coordinator's machine at a branch, tag or commit that exists on
-        GitHub - never uncommitted code. Returns a request id at once; ask run_status for it.
-        No `suites` runs the project's default set; `params` are NAME=VALUE (e.g. "seed=77"),
-        given to every suite. One run at a time; a few may wait."""
+        GitHub - never uncommitted code. No `ref` runs the default branch. Returns a request id at
+        once; ask run_status for it. No `suites` runs the project's default set; `params` are
+        NAME=VALUE (e.g. "seed=77"), given to every suite. One run at a time; a few may wait."""
         return await call("run", lambda db, me: runs.request(
             db, settings, which(db, project), ref, suites or [], params or [], me))
 
     @server.tool()
-    async def run_status(request: int) -> Answer:
-        """A start_run request: queued (with how many are ahead), running, done (with the run's id
-        - read it with get_run), failed, refused or interrupted (with the reason and the end of
-        its log)."""
-        return await call("read", lambda db, me: runs.status(db, settings, request))
+    async def run_status(request: int, wait: int = 0) -> Answer:
+        """A start_run or test_patch request: queued (with how many are ahead), running, done (with
+        the run's id - read it with get_run and get_diff), failed, refused or interrupted (with the
+        reason and the end of its log). `wait` (up to 120 seconds) holds the answer until the
+        request is no longer queued or running."""
+        deadline = time.monotonic() + min(max(wait, 0), 120)
+        while True:
+            out = await call("read", lambda db, me: runs.status(db, settings, request))
+            if out.get("status") not in ("queued", "running") or time.monotonic() >= deadline:
+                return out
+            await asyncio.sleep(2)
+
+    @server.tool()
+    async def test_patch(suites: list[str] | None = None, params: list[str] | None = None) -> Answer:
+        """For an agent whose work edits: your worktree's changes, taken now as a patch, run over
+        your item's commit in the sandbox - the same suites and params as start_run. Returns the
+        request id, the patch's hash and what it changes; ask run_status (with `wait`). Refused, with
+        the reason, for a link, a protected path (baselines, .github, the kit, devultest.toml) or
+        past 200 files and 1 MB. Three a lease."""
+        return await call("run", lambda db, me: patch.test(db, settings, agents.lease_root(settings), me,
+                                                            suites or [], params or []))

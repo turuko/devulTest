@@ -167,7 +167,7 @@ def execute(project: Project, machine: MachineFile, suites: list[Suite], asked: 
         raise SetupError(f"no Godot at {machine.godot} (from {machine.path})")
     launch.require_imported(project.root)
     kit = project.root / "addons" / sync.ADDON
-    if kit.is_dir() and sync.addon_version(kit) != __version__:
+    if kit.is_dir() and not sync.same_line(sync.addon_version(kit), __version__):
         print(f"warning: the project has kit {sync.addon_version(kit)}, this devultest is "
               f"{__version__} - run devultest sync")
 

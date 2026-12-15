@@ -34,8 +34,8 @@ def compute(db: sqlite3.Connection, project: str, since: str) -> dict:
         models[_key(x["model"], x["harness"])]["rejected"] += 1
         skills[_skill(x["skill_version"])]["rejected"] += 1
 
-    for lease in db.execute("SELECT * FROM leases WHERE project = ? AND started >= ? AND status NOT IN ('starting', 'running')",
-                            (project, since)):
+    for lease in db.execute("""SELECT * FROM leases WHERE project = ? AND started >= ? AND pass != 'trial'
+                               AND status NOT IN ('starting', 'running')""", (project, since)):
         row = models[_key(lease["model"], f"{lease['harness']} ({lease['auth']})")]
         row["leases"] += 1
         row["failed"] += lease["status"] in FAILED

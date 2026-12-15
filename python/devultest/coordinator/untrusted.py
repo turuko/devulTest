@@ -128,3 +128,15 @@ def remove_tree(top: Path) -> list[str]:
         except OSError as e:
             problems.append(f"{folder}: {e}")
     return problems
+
+
+def share_with_unit(top: Path) -> None:
+    """A tree the coordinator made, opened to a unit's user through the group: folders 2770 (new
+    files inherit the group), files 660, or 770 if executable. Links are left as they are."""
+    for folder, _, files in os.walk(top):
+        os.chmod(folder, 0o2770)
+        for name in files:
+            path = os.path.join(folder, name)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISREG(mode):
+                os.chmod(path, 0o660 | (0o110 if mode & 0o100 else 0))

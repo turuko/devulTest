@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import Refused
-from . import events, harnesses, runs, skills, store, untrusted, work
+from . import events, harnesses, patch, runs, skills, store, untrusted, work
 from .settings import Profile, Settings
 
 UNIT = "devultest-agent@{}.service"
@@ -232,10 +232,11 @@ def launch(settings: Settings, item_id: int, profile_name: str, started_by: str)
 
 
 def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: str | None, token: str,
-             which: str = "first") -> None:
-    """The lease's folder: the worktree it reads, its private spec, MCP config and credentials, and
-    the folders its harness writes. Files the agent must read are group devul-agent; the
-    credentials file is the service's alone (systemd reads it as root)."""
+             which: str = "first", trial: str | None = None) -> None:
+    """The lease's folder: the worktree, its private spec, MCP config and credentials, and the
+    folders its harness writes. The worktree is the agent's to write through the group (its
+    edits, if its work asks for them; its mounts guard the rest); its private folder is read-only to
+    it. `trial`: the edit trial's prompt in place of a skill (168)."""
     project, fleet = settings.projects.get(item["project"]), settings.fleet
     if project is None or commit is None or fleet is None:
         raise Refused(f"no checkout, commit or [fleet] for item #{item['id']}")
@@ -250,14 +251,20 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
         checkout = runs.ensure_checkout(settings, project, log)
         runs.fetch_if_stale(project, checkout, log)
         runs._git(project, ["worktree", "add", "--detach", str(worktree), commit], checkout, log)
-    for carried in (".claude", ".mcp.json"):        # nothing the repository carries may run
+    for carried in patch.STRIPPED:                  # nothing the repository carries may run
         path = worktree / carried
         if path.is_dir():
             shutil.rmtree(path)
         elif path.exists():
             path.unlink()
 
-    skill = skills.load(settings, item["project"], "triage")
+    untrusted.share_with_unit(worktree)
+    guarded = patch.protected(project, checkout, commit)
+
+    skill = skills.load(settings, item["project"], "triage") if trial is None else None
+    edits = trial is not None or bool(skill and skill["edits"])
+    with store.connect(settings.database) as db:
+        db.execute("UPDATE leases SET commit_sha = ?, edits = ? WHERE id = ?", (commit, int(edits), lease_id))
     lines = [f"You are an agent started by the devulTest coordinator, lease {lease_id}, for work item #{item['id']}.",
              f"- The item is already claimed for you (holder lease-{lease_id}) for {profile.time_minutes} minutes; "
              "`heartbeat` if you need longer. Finish with `submit_result`; if you cannot, `release` it with the reason.",
@@ -268,8 +275,13 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
         lines.append("- You are an independent check: another agent has already triaged this item, and its result "
                      "and what was noted after it began are hidden from you until you submit. Triage it from the "
                      "evidence as if you were first - do not guess what it said.")
-    prompt = "\n\n".join(lines + [skills.render(skill, item["id"])])
-    lease = harnesses.Lease(root, prompt, token)
+    if trial is not None:
+        prompt = trial
+    elif skill is not None:
+        prompt = "\n\n".join(lines + [skills.render(skill, item["id"])])
+    else:
+        raise Refused("no skill and no trial to start a lease with")
+    lease = harnesses.Lease(root, prompt, token, edits, tuple(guarded))
     mcp = {"mcpServers": {"devultest": {"type": "http", "url": f"{fleet.coordinator_url}/mcp",
                                         "headers": {"Authorization": f"Bearer {token}"}}}}
     _write(private / "mcp.json", json.dumps(mcp), 0o640)
@@ -277,6 +289,8 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
                                               "cwd": str(worktree), "timeout": profile.time_minutes * 60,
                                               "transcript": harness.transcript,
                                               "remove": list(harness.folders)}), 0o640)
+    for name, text in harness.private_files(lease).items():
+        _write(private / name, text, 0o640)
     env = harness.env(fleet, profile, lease)
     _write(private / "env", "".join(f"{k}={v}\n" for k, v in env.items()), 0o600)
 
@@ -305,6 +319,8 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
         lease = db.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
         result = db.execute("SELECT id FROM results WHERE item_id = ? AND author = ? ORDER BY id DESC LIMIT 1",
                             (lease["item_id"], lease["token_name"])).fetchone()
+        if status is None and lease["pass"] == "trial":     # no result: the trial's own check judges it
+            status = "done" if ended.get("exit") == 0 else ("timeout" if ended.get("timed_out") else "failed")
         if status is None:
             status = "done" if result else ("timeout" if ended.get("timed_out") else "failed")
         outcome = harnesses.get(lease["harness"]).outcome(output, stderr, lease["auth"])
@@ -327,15 +343,32 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
     for path in (root / "private" / "env", root / "private" / "mcp.json"):
         if path.exists():
             path.unlink()
-    if project is not None and (root / "worktree").exists():
+    if project is not None and lease["edits"] and lease["commit_sha"] and (root / "worktree").is_dir():
+        _final_patch(settings, project, lease, root / "worktree")
+    if project is not None and os.path.lexists(root / "worktree"):
+        untrusted.remove_tree(root / "worktree")        # never git in it: the agent wrote its .git (165)
         with runs.GIT_LOCK:
             checkout = runs.ensure_checkout(settings, project, io.StringIO())
-            runs._git(project, ["worktree", "remove", "--force", str(root / "worktree")], checkout, io.StringIO(),
-                      check=False)
             runs._git(project, ["worktree", "prune"], checkout, io.StringIO(), check=False)
     for folder in harnesses.get(lease["harness"]).folders:     # agent_exec removes them; a fallback
         shutil.rmtree(root / folder, ignore_errors=True)
     return {"lease": lease_id, "status": status}
+
+
+def _final_patch(settings: Settings, project, lease, worktree: Path) -> None:
+    """What an editing lease left in its worktree, kept as its final patch - or why it was refused."""
+    try:
+        with runs.GIT_LOCK:
+            checkout = runs.ensure_checkout(settings, project, io.StringIO())
+        changes = patch.capture(checkout, lease["commit_sha"], worktree,
+                                patch.protected(project, checkout, lease["commit_sha"]))
+        if changes:
+            with store.connect(settings.database) as db:
+                patch.save(db, lease["id"], lease["project"], lease["commit_sha"], "final", changes)
+    except Refused as e:
+        with store.connect(settings.database) as db:
+            db.execute("UPDATE leases SET reason = trim(coalesce(reason, '') || ' - final patch refused: ' || ?, ' -') "
+                       "WHERE id = ?", (str(e), lease["id"]))
 
 
 def stop_all(settings: Settings) -> list[int]:

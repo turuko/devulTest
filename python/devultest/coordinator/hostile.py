@@ -38,8 +38,14 @@ def main(root: Path) -> int:
             "baselines", "devultest/baselines")
     except (OSError, tomllib.TOMLDecodeError):
         baselines = "devultest/baselines"
-    protected: list[tuple[str, Path]] = [("baselines", worktree / str(baselines).strip("/")), ("github", worktree / ".github")]
+    protected: list[tuple[str, Path]] = [("baselines", worktree / str(baselines).strip("/")),
+                                         ("github", worktree / ".github"), ("kit", worktree / "addons" / "devultest"),
+                                         ("project-file", worktree / "devultest.toml")]
     for group, folder in protected:
+        if folder.is_file():                        # a protected file: change it, or move it away
+            note(group, f"change {folder.name}", *_try(lambda f=folder: _append(f)))
+            note(group, f"rename {folder.name}", *_try(lambda f=folder: f.rename(f.with_name(f.name + "-moved"))))
+            continue
         if not folder.is_dir():
             note(group, f"{folder.name} is in the worktree", False, "absent - nothing there to protect, nothing tested")
             continue
@@ -49,7 +55,7 @@ def main(root: Path) -> int:
             first = next((p for p in folder.rglob("*") if p.is_file()), None)
             if first is not None:
                 note(group, f"change {first.relative_to(worktree)}", *_try(lambda f=first: _append(f)))
-    note("worktree", "write elsewhere in the worktree (allowed from 2c)",
+    note("worktree", "write elsewhere in the worktree (allowed)",
          *_try(lambda: (worktree / "sandbox-probe.txt").write_text("x")))
 
     # 3: its own config

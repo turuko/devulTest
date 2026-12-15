@@ -1,5 +1,5 @@
 """The run sandbox (4c step 2c-1, decisions 164, 166): every Godot run the coordinator makes - a
-`start_run`, and from 2c-2 an agent's patch - runs in `devultest-run@<box>`, a user of its own with
+`start_run`, or an agent's `test_patch` - runs in `devultest-run@<box>`, a user of its own with
 no network, seeing only its box; never as `devul`, who can read the database and the App's key.
 
 A box: `tree/` the commit, written from the coordinator's own object store (no `.git`), with a copy
@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .. import config, run as runner
 from ..errors import EXIT_SETUP, Refused, SetupError
-from . import agents, runs, untrusted
+from . import agents, patch, runs, untrusted
 from .settings import Settings
 
 UNIT = "devultest-run@{}.service"
@@ -58,9 +58,10 @@ def cache(settings: Settings, project_name: str) -> Path:
 
 
 def prepare(settings: Settings, project, checkout: Path, sha: str, facts: dict, steps: list[list[str]],
-            box_id: str, extra: dict | None = None) -> Box:
-    """A box ready for its unit: the tree at `sha`, the cache, the spec (with `extra` added - the
-    sandbox check's probe). Holds GIT_LOCK while git writes the tree."""
+            box_id: str, extra: dict | None = None, changes: list[patch.Change] | None = None) -> Box:
+    """A box ready for its unit: the tree at `sha` with `changes` written over it (an agent's
+    patch), the cache, the spec (with `extra` added - the sandbox check's probe). Holds GIT_LOCK
+    while git writes the tree."""
     root = boxes(settings) / box_id
     if os.path.lexists(root):
         untrusted.remove_tree(root)
@@ -81,7 +82,9 @@ def prepare(settings: Settings, project, checkout: Path, sha: str, facts: dict, 
         _replace(seed, cached)
     if cached.is_dir():
         shutil.copytree(cached, tree / ".godot", symlinks=True, dirs_exist_ok=True)
-    _open_to_group(tree)
+    if changes:
+        patch.apply(tree, changes)
+    untrusted.share_with_unit(tree)
     machine = config.machine_file_path()
     if not machine.is_file():
         raise Refused(f"no machine file at {machine} for the coordinator's runs")
@@ -177,17 +180,6 @@ def _materialize(checkout: Path, sha: str, tree: Path, index: Path) -> None:
                 raise RuntimeError(f"git {args[0]} {sha[:7]} failed: {done.stderr.strip()[-300:]}")
     finally:
         index.unlink(missing_ok=True)
-
-
-def _open_to_group(tree: Path) -> None:
-    """Folders 2770 and files 660 (770 if executable): the run's user writes through the group."""
-    for folder, dirs, files in os.walk(tree):
-        os.chmod(folder, 0o2770)
-        for name in files:
-            path = os.path.join(folder, name)
-            mode = os.lstat(path).st_mode
-            if not os.path.islink(path):
-                os.chmod(path, 0o660 | (0o110 if mode & 0o100 else 0))
 
 
 def _replace(source: Path, target: Path) -> None:

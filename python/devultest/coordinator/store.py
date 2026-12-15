@@ -159,6 +159,17 @@ SCHEMA = [
     CREATE INDEX prs_by_number ON prs (repo, number);
     CREATE UNIQUE INDEX prs_one_live ON prs (item_id, kind) WHERE state IN ('building', 'open');
     """,
+    """
+    CREATE TABLE patches (
+        id INTEGER PRIMARY KEY, lease_id INTEGER NOT NULL REFERENCES leases(id), project TEXT NOT NULL,
+        commit_sha TEXT NOT NULL, kind TEXT NOT NULL, hash TEXT NOT NULL, files INTEGER NOT NULL,
+        bytes INTEGER NOT NULL, summary TEXT NOT NULL, body BLOB NOT NULL, created TEXT NOT NULL);
+    CREATE INDEX patches_by_lease ON patches (lease_id, id);
+    ALTER TABLE requests ADD COLUMN patch_id INTEGER REFERENCES patches(id);
+    ALTER TABLE requests ADD COLUMN lease_id INTEGER REFERENCES leases(id);
+    ALTER TABLE leases ADD COLUMN commit_sha TEXT;
+    ALTER TABLE leases ADD COLUMN edits INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

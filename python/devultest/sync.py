@@ -36,6 +36,12 @@ def addon_source() -> Path:
     raise SetupError(f"the kit's addon is not in this install - looked in {packaged} and {in_repo}")
 
 
+def same_line(kit: str, runner: str) -> bool:
+    """Whether a project's kit and a runner are one line - major and minor alike (115): patch
+    releases change the runner, skills and coordinator, never what the kit and runner share."""
+    return kit.split(".")[:2] == runner.split(".")[:2]
+
+
 def addon_version(folder: Path) -> str:
     path = folder / "devul_version.gd"
     try:

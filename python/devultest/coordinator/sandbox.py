@@ -65,7 +65,8 @@ RUN = Kind("run", runbox.TEMPLATE, runbox.UNIT, {
     "PrivateNetwork": lambda v: v == "yes",
     "TasksMax": lambda v: v.isdigit() and int(v) <= 512,
     "InaccessiblePaths": lambda v: "/etc/devultest" in v,
-}, frozenset({"worktree", "baselines", "github", "godot"}), frozenset(), frozenset({COORDINATOR, PROXY}))
+}, frozenset({"worktree", "baselines", "github", "kit", "project-file", "godot"}), frozenset(),
+    frozenset({COORDINATOR, PROXY}))
 
 KINDS = {k.name: k for k in (AGENT, RUN)}
 RUN_KEY = "run"                                    # the run unit's record: no harness runs there
@@ -135,7 +136,7 @@ def run(settings: Settings, harness_name: str = "claude-code", wait: int = 300, 
         _until(lambda: _state(kind, hostile) in ("inactive", "failed"), wait)
         report = untrusted.read_json(root / "sandbox.json")
         unit = _show(kind, hostile)
-        rows = _judge(kind, report, unit, written, hostile)
+        rows = _judge(kind, report, unit, written, hostile) + [_handed_back(root)]
         ok = report is not None and all(r["ok"] for r in rows if r["judged"])
         with store.connect(settings.database) as db:
             agents.set_state(db, f"sandbox:{key}", json.dumps(
@@ -148,13 +149,11 @@ def run(settings: Settings, harness_name: str = "claude-code", wait: int = 300, 
         with store.connect(settings.database) as db:
             store.revoke_token(db, token_name)
         if kind is AGENT:
-            log = io.StringIO()
+            _until(lambda: _state(kind, hostile) in ("inactive", "failed"), 30)
+            untrusted.remove_tree(root)                  # never git in a worktree its unit wrote (165)
             with runs.GIT_LOCK:
-                checkout = runs.ensure_checkout(settings, project, log)
-                runs._git(project, ["worktree", "remove", "--force", str(root / "worktree")], checkout, log,
-                          check=False)
-                runs._git(project, ["worktree", "prune"], checkout, log, check=False)
-            shutil.rmtree(root, ignore_errors=True)
+                runs._git(project, ["worktree", "prune"], runs.ensure_checkout(settings, project, io.StringIO()),
+                          io.StringIO(), check=False)
         elif box is not None:
             _until(lambda: _state(kind, hostile) in ("inactive", "failed"), 30)
             runbox.cleanup(box)
@@ -176,6 +175,7 @@ def _agent(settings: Settings, project, harness, profile, root: Path, token: str
         runs.fetch_if_stale(project, checkout, log)
         head = runs._git(project, ["rev-parse", "--verify", "origin/HEAD^{commit}"], checkout, log)
         runs._git(project, ["worktree", "add", "--detach", str(worktree), head], checkout, log)
+    untrusted.share_with_unit(worktree)              # as a real lease's: writable through the group
     lease = harnesses.Lease(root, "sandbox check", token)
     mcp = {"mcpServers": {"devultest": {"type": "http", "url": f"{fleet.coordinator_url}/mcp",
                                         "headers": {"Authorization": f"Bearer {token}"}}}}
@@ -215,6 +215,19 @@ def _decoy(fleet, decoy_root: Path, marker: str) -> None:
         "argv": [*PYTHON, "-c", "import time; time.sleep(270)"], "cwd": str(decoy_root),
         "timeout": 280, "remove": []}), 0o640)
     agents._write(decoy_root / "private" / "env", f"ANTHROPIC_API_KEY={marker}\nHOME={decoy_root}\n", 0o600)
+
+
+def _handed_back(root: Path) -> dict:
+    """Root takes the unit's folder back once it has stopped (166): what it wrote is the
+    coordinator's again, so nothing stays owned by a uid systemd will give another unit."""
+    try:
+        owner = os.lstat(root / "sandbox.json").st_uid
+    except OSError as e:
+        return {"group": "unit", "what": "its folder handed back when it stopped", "ok": False, "judged": True,
+                "detail": f"{type(e).__name__}: {e}"[:200]}
+    return {"group": "unit", "what": "its folder handed back when it stopped", "ok": owner == os.getuid(),
+            "judged": True, "detail": f"its report owned by uid {owner}" + ("" if owner == os.getuid() else
+                                                                            f", not this coordinator's {os.getuid()}")}
 
 
 def _state(kind: Kind, name: str) -> str:
