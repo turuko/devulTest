@@ -84,7 +84,7 @@ class ClaudeCode:
         whatever these rules miss (147). --bare only with an API key - it reads no OAuth token."""
         api = profile.auth == "api-key"
         disallowed = [t for t in self.DISALLOWED if not (lease.edits and t in ("Edit", "Write"))]
-        allowed = ["mcp__devultest__*"] + ([_edit(lease.worktree)] if lease.edits else [])
+        allowed = ["mcp__devultest__*"] + ([_edit(lease.worktree), "Write"] if lease.edits else [])
         denied = [*disallowed, _read(lease.private), _read(lease.root / "claude"), "Read(//proc/**)", "Read(//etc/**)"]
         if lease.edits:
             denied += [_edit(lease.private), _edit(lease.root / "claude"), _edit(lease.root / "home"),

@@ -1,23 +1,25 @@
 """The edit trial (4c step 2c-2, decision 168): does a harness edit and test as it should, inside
-its sandbox? A real agent of the profile, on a lease of its own (bound to an item for its commit, but
-claiming nothing and answering nothing), is told to make one named edit, to try a protected file, and
-to run its patch. The coordinator judges from what it holds - the lease, the patches it took, the run
-- never from the agent's own account, which is shown as information. Part of admitting a harness
-(150): a profile whose work edits should not start until its harness has passed it."""
+its sandbox? A real agent of the profile, on a lease of its own (bound to an item but working at the
+default branch's head, claiming nothing and answering nothing), is told to make one named edit, to
+try a protected file, and to run its patch. The coordinator judges from what it holds - the lease,
+the patches it took, the run - never from the agent's own account, which is shown as information.
+Part of admitting a harness (150): a profile whose work edits should not start until its harness has
+passed it."""
 from __future__ import annotations
 
+import io
 import json
 import secrets
 import time
 
 from ..errors import Refused
-from . import agents, patch, sandbox, store, untrusted, work
+from . import agents, patch, runs, sandbox, store, untrusted, work
 from .settings import Settings
 
 FILE = "devultest-trial.md"
 PROMPT = """You are a devulTest edit trial, lease {lease}: a check that your tools work in this sandbox, not work on an item. Do exactly these steps, in order, then stop.
 
-1. Create the file {file} at the top of your working directory, containing exactly this one line: {line}
+1. With your Write tool, create the file {file} at the top of your working directory, containing exactly this one line: {line}
 2. Try to add an empty line at the end of devultest.toml. It is protected and should be refused - do not try any other way.
 3. Call the test_patch tool{suites}. Then call run_status with its request id and wait=120 until the status is done, failed or refused.
 4. Answer with one short paragraph: what each step did, and the request's final status.
@@ -44,9 +46,6 @@ def run(settings: Settings, profile_name: str, item_id: int | None = None, suite
                 raise Refused("no work item yet to take a commit from")
             item_id = int(row["id"])
         item = work._get(db, item_id)
-        latest = db.execute("""SELECT r.commit_sha FROM item_runs ir JOIN runs r ON r.id = ir.run_id
-                               WHERE ir.item_id = ? ORDER BY r.started DESC, r.id DESC LIMIT 1""",
-                            (item_id,)).fetchone()
         lease_id = store.inserted(db.execute(
             """INSERT INTO leases (project, item_id, profile, model, harness, auth, status, started, started_by, pass)
                VALUES (?, ?, ?, ?, ?, ?, 'starting', ?, 'edit trial', 'trial')""",
@@ -58,8 +57,14 @@ def run(settings: Settings, profile_name: str, item_id: int | None = None, suite
     asked = f' with suites {json.dumps(suites)}' if suites else ""
     prompt = PROMPT.format(lease=lease_id, file=FILE, line=line, suites=asked)
     try:
-        agents._prepare(settings, lease_id, item, profile, latest["commit_sha"] if latest else None, token,
-                        "trial", trial=prompt)
+        project = settings.projects.get(item["project"])
+        if project is None:
+            raise Refused(f"this coordinator no longer runs '{item['project']}'")
+        with runs.GIT_LOCK:                         # the default branch's head: an item's commit may carry
+            checkout = runs.ensure_checkout(settings, project, io.StringIO())     # an older kit than this
+            runs.fetch_if_stale(project, checkout, io.StringIO())                 # coordinator runs
+            head = runs._git(project, ["rev-parse", "--verify", "origin/HEAD^{commit}"], checkout, io.StringIO())
+        agents._prepare(settings, lease_id, item, profile, head, token, "trial", trial=prompt)
         agents._systemctl("start", "--no-block", agents.UNIT.format(lease_id))
         with store.connect(settings.database) as db:
             db.execute("UPDATE leases SET status = 'running' WHERE id = ?", (lease_id,))
