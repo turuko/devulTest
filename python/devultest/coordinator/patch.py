@@ -27,7 +27,8 @@ MAX_FILES = 200
 MAX_BYTES = 1 << 20              # of changed content, all files together
 MAX_DEPTH = 48
 MAX_ENTRIES = 200_000            # what one walk looks at before it gives up
-TESTS_PER_LEASE = 3
+TESTS_PER_LEASE = 3              # unless the lease's skill has its own (186)
+SCOPES = ("fix_code", "fix_test")
 STRIPPED = (".claude", ".mcp.json")         # what the repository carries that may run: never in a worktree
 ALWAYS = (".github", "addons/devultest", "devultest.toml", *STRIPPED)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -46,18 +47,39 @@ class Change:
 def protected(project, checkout: Path, sha: str) -> list[str]:
     """The paths no patch may touch: the commit's own baselines folder (from its devultest.toml, read
     from the coordinator's objects, never the worktree) and those every project has."""
-    with runs.GIT_LOCK:
-        text = runs._git(project, ["show", f"{sha}:devultest.toml"], checkout, io.StringIO(), check=False)
-    try:
-        baselines = tomllib.loads(text).get("paths", {}).get("baselines") if text else None
-    except tomllib.TOMLDecodeError:
-        baselines = None
+    baselines = _paths(project, checkout, sha).get("baselines")
     return ([str(baselines).strip("/")] if baselines else []) + list(ALWAYS)
 
 
-def capture(checkout: Path, sha: str, worktree: Path, guarded: list[str]) -> list[Change]:
+def rules(project, checkout: Path, sha: str, scope: str | None) -> tuple[list[str], str | None]:
+    """What a lease's patch may not touch, and the one folder it must stay inside, if any (176): a
+    code fix never the suites folder, a test fix only it - on top of the protected paths."""
+    guarded = protected(project, checkout, sha)
+    if scope not in SCOPES:
+        return guarded, None
+    suites = str(_paths(project, checkout, sha).get("suites") or "").strip("/")
+    if not suites:
+        raise Refused(f"{sha[:7]}'s devultest.toml names no [paths] suites - a fix's scope cannot be told")
+    return (guarded + [suites], None) if scope == "fix_code" else (guarded, suites)
+
+
+def outside(checkout: Path, sha: str, inside: str) -> list[str]:
+    """For deny rules: every entry of the commit beside the path down to `inside` - what a lease
+    kept inside it may not edit. A file it adds elsewhere is caught when its patch is taken."""
+    with runs.GIT_LOCK:
+        listing = _listing(checkout, sha)
+    parts, out = inside.split("/"), []
+    for depth, part in enumerate(parts):
+        prefix = "/".join(parts[:depth])
+        under = [p[len(prefix) + 1:] if prefix else p for p in listing if not prefix or p.startswith(prefix + "/")]
+        out += sorted({(f"{prefix}/" if prefix else "") + p.split("/")[0] for p in under if p.split("/")[0] != part})
+    return out
+
+
+def capture(checkout: Path, sha: str, worktree: Path, guarded: list[str], inside: str | None = None) -> list[Change]:
     """Every difference between the worktree and the commit. Refused - with the reason, for the
-    agent - for a link or anything not a file, a protected path, or past the limits."""
+    agent - for a link or anything not a file, a protected path, a path outside `inside` when it is
+    given, or past the limits."""
     with runs.GIT_LOCK:
         listing = _listing(checkout, sha)
     algo = "sha256" if any(len(oid) == 64 for _, oid, _ in listing.values()) else "sha1"
@@ -123,6 +145,11 @@ def capture(checkout: Path, sha: str, worktree: Path, guarded: list[str]) -> lis
     hit = sorted({c.path for c in changes for p in guarded if c.path == p or c.path.startswith(p + "/")})
     if hit:
         raise Refused(f"the patch touches protected paths: {', '.join(hit[:5])}")
+    if inside is not None:
+        out = sorted(c.path for c in changes if not c.path.startswith(inside.rstrip("/") + "/"))
+        if out:
+            raise Refused(f"the patch changes paths outside {inside}, the only folder this fix may change: "
+                          f"{', '.join(out[:5])}")
     return changes
 
 
@@ -199,25 +226,37 @@ def test(db, settings, leases: Path, token_name: str, suites: list[str], params:
         raise Refused("test_patch is for an agent's lease, and this token holds none")
     if not lease["edits"] or not lease["commit_sha"]:
         raise Refused(f"lease {lease['id']}'s work makes no edits - there is nothing to test")
+    allowed = lease["test_runs"] or TESTS_PER_LEASE
     used = db.execute("SELECT count(*) FROM requests WHERE lease_id = ?", (lease["id"],)).fetchone()[0]
-    if used >= TESTS_PER_LEASE:
-        raise Refused(f"lease {lease['id']} has used its {TESTS_PER_LEASE} patch runs")
+    if used >= allowed:
+        raise Refused(f"lease {lease['id']} has used its {allowed} patch runs")
     project = settings.projects.get(lease["project"])
     if project is None:
         raise Refused(f"this coordinator no longer runs '{lease['project']}'")
     with runs.GIT_LOCK:
         checkout = runs.ensure_checkout(settings, project, io.StringIO())
-    changes = capture(checkout, lease["commit_sha"], leases / str(lease["id"]) / "worktree",
-                      protected(project, checkout, lease["commit_sha"]))
+    guarded, inside = rules(project, checkout, lease["commit_sha"], lease["scope"])
+    changes = capture(checkout, lease["commit_sha"], leases / str(lease["id"]) / "worktree", guarded, inside)
     if not changes:
         raise Refused(f"the worktree is unchanged from {lease['commit_sha'][:7]} - nothing to test")
     found = save(db, lease["id"], lease["project"], lease["commit_sha"], "test", changes)
     asked = runs.request(db, settings, lease["project"], lease["commit_sha"], suites, params, token_name,
                          patch_id=found["patch"], lease_id=lease["id"])
-    return {**asked, **found, "runs_left": TESTS_PER_LEASE - used - 1}
+    return {**asked, **found, "runs_left": allowed - used - 1}
 
 
 # --- pieces -----------------------------------------------------------------------------------------
+
+def _paths(project, checkout: Path, sha: str) -> dict:
+    """The commit's own devultest.toml [paths], read from the coordinator's objects."""
+    with runs.GIT_LOCK:
+        text = runs._git(project, ["show", f"{sha}:devultest.toml"], checkout, io.StringIO(), check=False)
+    try:
+        paths = tomllib.loads(text).get("paths", {}) if text else {}
+    except tomllib.TOMLDecodeError:
+        paths = {}
+    return paths if isinstance(paths, dict) else {}
+
 
 def _listing(checkout: Path, sha: str) -> dict[str, tuple[str, str, int]]:
     """The commit's files from the coordinator's own checkout: path -> (mode, object id, size)."""

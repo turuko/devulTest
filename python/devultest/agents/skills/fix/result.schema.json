@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "fix result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "files", "test_runs", "confidence", "risks", "outside_scope"],
+  "properties": {
+    "summary": {"type": "string", "minLength": 20, "maxLength": 2000},
+    "files": {
+      "description": "Every file the final worktree changes, with why. Empty when there is no patch.",
+      "type": "array", "maxItems": 200,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "change", "reason"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 400},
+          "change": {"enum": ["modified", "added", "deleted"]},
+          "reason": {"type": "string", "minLength": 10, "maxLength": 1000}
+        }
+      }
+    },
+    "test_runs": {
+      "description": "The test_patch request ids the conclusion rests on, in the order they ran.",
+      "type": "array", "maxItems": 20, "items": {"type": "integer", "minimum": 1}
+    },
+    "confidence": {"enum": ["low", "medium", "high"]},
+    "risks": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 5, "maxLength": 1000}},
+    "outside_scope": {
+      "description": "Changes the fix needed but this pass was not allowed to make.",
+      "type": "array", "maxItems": 20,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "what"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 400},
+          "what": {"type": "string", "minLength": 10, "maxLength": 1000}
+        }
+      }
+    },
+    "open_questions": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1}}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"files": {"maxItems": 0}}},
+      "then": {"required": ["open_questions"], "properties": {"open_questions": {"minItems": 1}}}
+    }
+  ]
+}

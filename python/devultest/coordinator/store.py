@@ -170,6 +170,22 @@ SCHEMA = [
     ALTER TABLE leases ADD COLUMN commit_sha TEXT;
     ALTER TABLE leases ADD COLUMN edits INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    ALTER TABLE leases ADD COLUMN scope TEXT;
+    ALTER TABLE leases ADD COLUMN test_runs INTEGER;
+    ALTER TABLE items ADD COLUMN fix_wanted TEXT;
+    CREATE TABLE fixes (
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), project TEXT NOT NULL,
+        kind TEXT NOT NULL, why TEXT NOT NULL, started_by TEXT NOT NULL, automatic INTEGER NOT NULL,
+        lease_id INTEGER REFERENCES leases(id), profile TEXT, model TEXT, harness TEXT,
+        commit_sha TEXT, branch TEXT, reference_run INTEGER REFERENCES runs(id), state TEXT NOT NULL,
+        result TEXT, skill_version TEXT, patch_id INTEGER REFERENCES patches(id),
+        request_id INTEGER REFERENCES requests(id), gate TEXT, outcome REAL, reason TEXT,
+        created TEXT NOT NULL, updated TEXT NOT NULL);
+    CREATE INDEX fixes_by_item ON fixes (item_id, id);
+    CREATE INDEX fixes_by_writer ON fixes (profile, model, harness);
+    CREATE UNIQUE INDEX fixes_one_live ON fixes (item_id) WHERE state IN ('writing', 'gating');
+    """,
 ]
 
 

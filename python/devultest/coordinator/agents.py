@@ -128,8 +128,14 @@ class Dispatcher(threading.Thread):
 
 
 def tick(settings: Settings) -> list[dict]:
-    """One pass: close leases whose agent has ended, then start agents for settled, open items."""
+    """One pass: close leases whose agent has ended and move fixes on to their gate, then start
+    agents for settled, open items, the checks they want, and the fixes due."""
+    from . import fixes                            # fixes uses this module; asked here, once a pass
     finish_ended(settings)
+    try:
+        fixes.advance(settings)                    # gates run while drained too: they are the coordinator's
+    except Exception:
+        traceback.print_exc()
     with store.connect(settings.database) as db:
         work.expire_leases(db)
         if get_state(db, "drained") == "1" or spent_today(db) >= settings.fleet.daily_usd:
@@ -167,7 +173,7 @@ def tick(settings: Settings) -> list[dict]:
             started.append(launch(settings, item, profile.name, "dispatcher"))
         except Refused:
             traceback.print_exc()
-    return started
+    return started + fixes.start_due(settings)
 
 
 def next_due(settings: Settings) -> float | None:
@@ -232,11 +238,14 @@ def launch(settings: Settings, item_id: int, profile_name: str, started_by: str)
 
 
 def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: str | None, token: str,
-             which: str = "first", trial: str | None = None) -> None:
+             which: str = "first", trial: str | None = None, skill_name: str = "triage",
+             scope: str | None = None, brief: list[str] | None = None, test_runs: int | None = None) -> None:
     """The lease's folder: the worktree, its private spec, MCP config and credentials, and the
     folders its harness writes. The worktree is the agent's to write through the group (its
     edits, if its work asks for them; its mounts guard the rest); its private folder is read-only to
-    it. `trial`: the edit trial's prompt in place of a skill (168)."""
+    it. `trial`: the edit trial's prompt in place of a skill (168). A fix pass (`skill_name` fix)
+    has a `scope` - what its edits may touch (176) - and a `brief` of its own in place of the
+    lines about a triage."""
     project, fleet = settings.projects.get(item["project"]), settings.fleet
     if project is None or commit is None or fleet is None:
         raise Refused(f"no checkout, commit or [fleet] for item #{item['id']}")
@@ -259,18 +268,22 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
             path.unlink()
 
     untrusted.share_with_unit(worktree)
-    guarded = patch.protected(project, checkout, commit)
+    guarded, inside = patch.rules(project, checkout, commit, scope)
+    if inside is not None:                          # deny rules for all beside it; the patch check holds the rest
+        guarded = list(dict.fromkeys(guarded + patch.outside(checkout, commit, inside)))
 
-    skill = skills.load(settings, item["project"], "triage") if trial is None else None
+    skill = skills.load(settings, item["project"], skill_name) if trial is None else None
     edits = trial is not None or bool(skill and skill["edits"])
     with store.connect(settings.database) as db:
-        db.execute("UPDATE leases SET commit_sha = ?, edits = ? WHERE id = ?", (commit, int(edits), lease_id))
+        db.execute("UPDATE leases SET commit_sha = ?, edits = ?, scope = ?, test_runs = ? WHERE id = ?",
+                   (commit, int(edits), scope, test_runs, lease_id))
     lines = [f"You are an agent started by the devulTest coordinator, lease {lease_id}, for work item #{item['id']}.",
              f"- The item is already claimed for you (holder lease-{lease_id}) for {profile.time_minutes} minutes; "
-             "`heartbeat` if you need longer. Finish with `submit_result`; if you cannot, `release` it with the reason.",
+             "`heartbeat` if you need longer. Finish with `submit_result`; if you cannot, `release` it with the reason."]
+    lines += brief if brief is not None else [
              f"- Your working directory is the project at commit {commit[:7]}, read-only. You have the coordinator's "
-             "tools and can read files here - no shell, no edits, no web.",
-             "- Your model and harness are recorded by the coordinator."]
+             "tools and can read files here - no shell, no edits, no web."]
+    lines.append("- Your model and harness are recorded by the coordinator.")
     if which == "check":
         lines.append("- You are an independent check: another agent has already triaged this item, and its result "
                      "and what was noted after it began are hidden from you until you submit. Triage it from the "
@@ -319,10 +332,12 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
         lease = db.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
         result = db.execute("SELECT id FROM results WHERE item_id = ? AND author = ? ORDER BY id DESC LIMIT 1",
                             (lease["item_id"], lease["token_name"])).fetchone()
+        fixed = lease["pass"] == "fix" and db.execute(       # a fix's result is kept with its fix
+            "SELECT 1 FROM fixes WHERE lease_id = ? AND result IS NOT NULL", (lease_id,)).fetchone() is not None
         if status is None and lease["pass"] == "trial":     # no result: the trial's own check judges it
             status = "done" if ended.get("exit") == 0 else ("timeout" if ended.get("timed_out") else "failed")
         if status is None:
-            status = "done" if result else ("timeout" if ended.get("timed_out") else "failed")
+            status = "done" if result or fixed else ("timeout" if ended.get("timed_out") else "failed")
         outcome = harnesses.get(lease["harness"]).outcome(output, stderr, lease["auth"])
         credits = status != "done" and outcome.out_of_credits
         if reason is None and status != "done":
@@ -360,8 +375,8 @@ def _final_patch(settings: Settings, project, lease, worktree: Path) -> None:
     try:
         with runs.GIT_LOCK:
             checkout = runs.ensure_checkout(settings, project, io.StringIO())
-        changes = patch.capture(checkout, lease["commit_sha"], worktree,
-                                patch.protected(project, checkout, lease["commit_sha"]))
+        guarded, inside = patch.rules(project, checkout, lease["commit_sha"], lease["scope"])
+        changes = patch.capture(checkout, lease["commit_sha"], worktree, guarded, inside)
         if changes:
             with store.connect(settings.database) as db:
                 patch.save(db, lease["id"], lease["project"], lease["commit_sha"], "final", changes)

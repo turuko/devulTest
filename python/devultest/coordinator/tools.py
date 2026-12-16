@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.concurrency import run_in_threadpool
 
 from ..errors import Refused
-from . import lessons, notes, queries, runs, skills, stats, store, verdicts, work, agents, patch
+from . import lessons, notes, queries, runs, skills, stats, store, verdicts, work, agents, patch, fixes
 from .settings import Settings
 
 Params = dict[str, str | int | float | bool]
@@ -189,8 +189,7 @@ def register(server: MCPServer, settings: Settings) -> None:
                             harness: str | None = None) -> Answer:
         """Your result for a work item you hold the lease on, matching the skill's schema. Name
         the model and harness you are. A result that does not fit is rejected with every reason -
-        correct it and submit again. An accepted triage moves the item to 'triaged' and ends
-        your lease."""
+        correct it and submit again. An accepted triage moves the item to 'triaged' and ends your lease; a fix pass submits skill "fix", and its worktree is then gated."""
         bound_to(item)
         def ask(db: sqlite3.Connection, me: str) -> dict:
             row = db.execute("SELECT project FROM items WHERE id = ?", (item,)).fetchone()
@@ -199,7 +198,10 @@ def register(server: MCPServer, settings: Settings) -> None:
             loaded = skills.load(settings, row["project"], skill)
             found = skills.problems(db, row["project"], loaded, result,
                                     lambda ref: runs.commit_exists(settings, row["project"], ref))
-            lease = db.execute("SELECT id, model, harness, auth FROM leases WHERE token_name = ?", (me,)).fetchone()
+            lease = db.execute("SELECT id, model, harness, auth, pass FROM leases WHERE token_name = ?", (me,)).fetchone()
+            if lease is not None and (lease["pass"] == "fix") != (skill == fixes.SKILL):
+                raise Refused(f"this lease is a {lease['pass']} pass - it submits "
+                              f"{'fix' if lease['pass'] == 'fix' else 'triage'}, not {skill}")
             who = ((lease["model"], f"{lease['harness']} ({lease['auth']})") if lease is not None
                    else (model, harness))      # the coordinator knows what it started - self-reports aside
             if found:                          # kept apart: this transaction is rolled back with the refusal
@@ -208,6 +210,8 @@ def register(server: MCPServer, settings: Settings) -> None:
                                     reasons, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                                  (item, skill, loaded["version"], me, *who, json.dumps(found), store.now()))
                 raise Refused("the result does not fit - " + "; ".join(found))
+            if skill == fixes.SKILL:
+                return fixes.submit(db, item, me, loaded["version"], result)
             return work.submit(db, item, me, skill, loaded["version"], result, *who)
         return await call("work", ask)
 

@@ -17,6 +17,7 @@ VERDICTS = "('pass', 'fail', 'timeout', 'crash', 'setup')"
 LEASE_MINUTES = 30
 LIVE = ("open", "triaged", "checking", "agreed", "disputed")   # still raised somewhere: clears, takes runs, shows as work
 AFTER = {"triage": "triaged"}         # the status a skill's accepted result moves an item to
+FIXABLE = ("triaged", "agreed", "disputed")   # what a fix pass may claim - the policy says which (174)
 BACK = "CASE status WHEN 'checking' THEN 'triaged' ELSE status END"   # a check pass that ends unfinished
 
 def _now() -> datetime:
@@ -138,14 +139,17 @@ def expire_leases(db: sqlite3.Connection, now: str | None = None) -> int:
 
 
 def claim(db: sqlite3.Connection, item_id: int, holder: str, minutes: int = LEASE_MINUTES,
-          check: bool = False) -> str:
+          check: bool = False, fix: bool = False) -> str:
     """Leases an open item to one holder - or, for a check pass, a triaged one, which is 'checking'
-    until the check ends (123). The lease's expiry."""
+    until the check ends (123); or, for a fix pass, a triaged, agreed or disputed one, whose status
+    stays as it is. The lease's expiry."""
     now = _now()
     expire_leases(db, _iso(now))
     item = _get(db, item_id)
+    if fix and item["status"] not in FIXABLE:
+        raise Refused(f"item #{item_id} is {item['status']} - a fix pass takes a triaged, agreed or disputed item")
     wanted = "triaged" if check else "open"
-    if item["status"] != wanted:
+    if not fix and item["status"] != wanted:
         raise Refused(f"item #{item_id} is {item['status']} - only {'a triaged' if check else 'an open'} item "
                       f"can be claimed{' for a check' if check else ''}")
     if item["lease_holder"]:
@@ -153,7 +157,8 @@ def claim(db: sqlite3.Connection, item_id: int, holder: str, minutes: int = LEAS
     expires = _iso(now + timedelta(minutes=minutes))
     db.execute("UPDATE items SET lease_holder = ?, lease_expires = ?, status = ? WHERE id = ?",
                (holder, expires, "checking" if check else item["status"], item_id))
-    _event(db, item_id, _iso(now), "claimed", holder, detail=f"{'to check, ' if check else ''}until {expires}")
+    _event(db, item_id, _iso(now), "claimed", holder,
+           detail=f"{'to check, ' if check else 'to fix, ' if fix else ''}until {expires}")
     return expires
 
 
@@ -308,6 +313,14 @@ def show(db: sqlite3.Connection, item_id: int, blind: notes.Blind | None = None)
                         for r in db.execute("SELECT * FROM results WHERE item_id = ? ORDER BY id", (item_id,))],
             "comparison": crosscheck.latest(db, item_id) if blind is None else None,
             "verdict": crosscheck.verdict(db, item_id) if blind is None else None,
+            "fixes": [] if blind is not None else [
+                {"fix": f["id"], "kind": f["kind"], "state": f["state"], "why": f["why"], "started_by": f["started_by"],
+                 "profile": f["profile"], "model": f["model"], "harness": f["harness"], "lease": f["lease_id"],
+                 "commit": (f["commit_sha"] or "")[:7], "branch": f["branch"], "outcome": f["outcome"],
+                 "reason": f["reason"], "result": json.loads(f["result"]) if f["result"] else None,
+                 "gate": json.loads(f["gate"]) if f["gate"] else None, "created": f["created"]}
+                for f in db.execute("SELECT * FROM fixes WHERE item_id = ? ORDER BY id", (item_id,))],
+            "fix_wanted": json.loads(item["fix_wanted"]) if item["fix_wanted"] and blind is None else None,
             "prs": [] if blind is not None else [
                 {"kind": r["kind"], "state": r["state"], "url": r["url"], "number": r["number"], "branch": r["branch"],
                  "base": r["base"], "reason": r["reason"], "human": bool(r["human"])}

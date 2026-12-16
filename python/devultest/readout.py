@@ -147,9 +147,44 @@ def work_item(i: dict) -> str:
                        f"{_shown(f['first'])}  |  {_shown(f['check'])}")
     if i.get("verdict"):
         out.append(verdict(i["verdict"]))
+
+    for f in i.get("fixes", []):
+        g = f.get("gate") or {}
+        out.append(f"  fix #{f['fix']} - {f['kind']} {f['state']}"
+                   + (f" ({f['outcome']:g})" if f["outcome"] is not None else "")
+                   + (f" by {f['profile']} ({f['model']}), lease {f['lease']}, at {f['commit']} on {f['branch'] or '-'}"
+                      if f["lease"] else "") + f", {f['created']}")
+        out.append(f"    why: {f['why']}" if f["why"] != "-" else f"    {f['reason']}")
+        if g.get("run"):
+            out.append(f"    gate {g['run']} against {g['reference']}: fixed {len(g['fixed'])}, still {len(g['still'])}"
+                       + (", other values moved" if g.get("neutral") else ""))
+        if f["reason"] and f["why"] != "-":
+            out.append(f"    {f['reason']}")
+    if i.get("fix_wanted"):
+        w = i["fix_wanted"]
+        out.append(f"  fix wanted by {w['by']}" + (f", writer {w['profile']}" if w.get("profile") else "") + f", {w['at']}")
+
     for p in i.get("prs", []):
         out.append(f"  pull request: {p['kind']} {p['state']}" + (f" {p['url']} into {p['base']}" if p["url"] else "")
                    + (" - pushed to by a person" if p["human"] else "") + (f" - {p['reason']}" if p["reason"] else ""))
+    return "\n".join(out)
+
+
+def fixes(records: dict, eligible: list[str], why_not: list[str], latest: list[dict]) -> str:
+    """Each writer's record (185), who may write now, and the latest fix passes."""
+    out = ["writers (profile, model, harness): outcomes, mean score, mean cost"]
+    for (profile, model, harness), r in sorted(records.items()):
+        cost = f"${r['cost']:.2f}" if r["cost"] is not None else "-"
+        out.append(f"  {profile:<16} {model:<8} {harness:<12} {r['n']:>3}  {r['mean']:.2f}  {cost}")
+    if not records:
+        out.append("  none yet")
+    out.append("may fix now: " + (", ".join(eligible) or "none"))
+    out += [f"  not: {w}" for w in why_not]
+    out.append("latest fixes:")
+    for f in latest:
+        score = f" ({f['outcome']:g})" if f["outcome"] is not None else ""
+        out.append(f"  #{f['id']:<4} item #{f['item_id']:<4} {f['kind']:<8} {f['state']:<9}{score:<6} "
+                   f"{f['profile'] or '-':<16} {f['created']}  {f['reason'] or ''}"[:200])
     return "\n".join(out)
 
 

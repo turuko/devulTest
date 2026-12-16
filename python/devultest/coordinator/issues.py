@@ -16,7 +16,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
-from . import events, github, store, verdicts, work, scrub
+from . import events, github, store, verdicts, work, scrub, fixes
 from .settings import Settings
 
 SWEEP = 600                                 # seconds between full passes, which mend what an event missed
@@ -184,13 +184,14 @@ def _verdict(db: sqlite3.Connection, settings: Settings, item_id: int, by: str, 
 
 
 def _command(db: sqlite3.Connection, settings: Settings, item_id: int, comment: dict) -> list[str]:
-    """`/verdict <classification> <recommendation> [commit] [note…]` or `/check [reason]`, from a
-    judge. Anything else, or anyone else, is conversation."""
+    """`/verdict <classification> <recommendation> [commit]
+    [note…]`, `/check [reason]` or `/fix [profile]`, from a judge. Anything else, 
+    or anyone else, is conversation."""
     login = ((comment.get("user") or {}).get("login") or "").lower()
     out = []
     for line in (comment.get("body") or "").splitlines():
         line = line.strip()
-        if not line.startswith(("/verdict", "/check")):
+        if not line.startswith(("/verdict", "/check", "/fix")):
             continue
         if settings.github is None or login not in settings.github.judges:
             out.append(f"`{line.split()[0]}` counts only from a judge (`[github] judges`).")
@@ -199,7 +200,12 @@ def _command(db: sqlite3.Connection, settings: Settings, item_id: int, comment: 
             words = shlex.split(line)
         except ValueError:
             words = line.split()
-        if words[0] == "/check":
+        if words[0] == "/fix":
+            try:
+                out.append(f"Fix wanted: {fixes.want(db, settings, item_id, f'github:{login}', words[1] if len(words) > 1 else None)}.")
+            except Refused as e:
+                out.append(f"No fix: {e}")
+        elif words[0] == "/check":
             try:
                 out.append(f"Check wanted: {work.want_check(db, item_id, f'github:{login}', ' '.join(words[1:]))}.")
             except Refused as e:
@@ -298,6 +304,29 @@ def _render(view: dict) -> tuple[str, set[str]]:
         for name, f in c["fields"].items():
             show = lambda v: "-" if v in (None, []) else d(", ".join(v) if isinstance(v, list) else str(v))
             out.append(f"| {name} | {show(f['first'])} | {show(f['check'])} | {'same' if f['agree'] else '**differ**'} |")
+    shown_fixes = [f for f in view.get("fixes", []) if f["state"] != "refused"]
+    if shown_fixes:
+        out += ["", "### Fixes"]
+    for f in shown_fixes:
+        g, r = f.get("gate") or {}, f.get("result") or {}
+        state = {"writing": "being written", "gating": "in the gate", "passed": "**gate passed**",
+                 "failed": "**gate failed**", "no_patch": "no patch", "cut": "cut short"}.get(f["state"], f["state"])
+        out += ["", f"**Fix {f['fix']}** · `{f['kind']}` · {f['profile']} ({f['model']}) · at `{f['commit']}` "
+                    f"on `{f['branch'] or '-'}` · {state}" + (" · other values moved - read them" if g.get("neutral") else "")]
+        if r.get("summary"):
+            out += ["> " + line for line in d(r["summary"]).splitlines()]
+        for changed in r.get("files", []):
+            out.append(f"- `{d(changed['path'])}` ({changed['change']}): {d(changed['reason'])}")
+        for need in r.get("outside_scope", []):
+            out.append(f"- outside its scope: `{d(need['path'])}` - {d(need['what'])}")
+        if g.get("run"):
+            out.append(f"- gate run `{g['run']}` against `{g['reference']}`: fixed {len(g['fixed'])} of "
+                       f"{len(g['fixed']) + len(g['still'])} key(s)")
+            out += [f"- {d(reason)}" for reason in g.get("reasons", [])]
+            if g.get("moves") or g.get("gone"):
+                out.append("- also changed: " + ", ".join(f"`{d(m)}`" for m in (g["moves"] + g["gone"])[:12]))
+        elif f.get("reason") and f["state"] not in ("writing", "gating"):
+            out.append(f"- {d(f['reason'])}")
     ticks: set[str] = set()
     v = view.get("verdict")
     if view["results"]:
@@ -327,7 +356,7 @@ def _render(view: dict) -> tuple[str, set[str]]:
                 out.append(f"- result {result_id}: " + ", ".join(f"{k} {'right' if ok else '**wrong**'}" for k, ok in s.items()
                                                                if ok is not None))
     out += ["", "---", "*Kept up to date by the devulTest coordinator. Comment `/check` to ask another model "
-                       "for a blind check. Closing this issue closes the work item.*"]
+                       "for a blind check, `/fix [profile]` for a fix pass. Closing this issue closes the work item.*"]
     return "\n".join(out), ticks
 
 

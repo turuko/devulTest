@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial
+from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial, fixes
 from .settings import Settings
 
 
@@ -86,6 +86,11 @@ def main(args, settings: Settings) -> int:
                     print(readout.sandbox(trial.run(settings, args.profile, args.item, args.suite)))
                 else:
                     print(readout.sandbox(sandbox.run(settings, args.harness, kind=sandbox.KINDS[args.unit])))
+            case "fixes":
+                candidates, why_not = fixes.eligible(db, settings)
+                print(readout.fixes(fixes.records(db), [p.name for p in candidates], why_not,
+                                    [dict(r) for r in db.execute("SELECT * FROM fixes ORDER BY id DESC LIMIT ?",
+                                                                 (args.limit,))]))
             case "queue":
                 for row in runs.recent(db, args.limit):
                     what = row["run"] or row["reason"] or ""
@@ -131,4 +136,6 @@ def _work(db, args, settings: Settings) -> None:
             built = prs.build_now(settings, args.id, "fleet")
             print(f"item #{args.id}: baseline PR {built['state']}"
                   + (f" - {built['url']}" if built.get("url") else "") + (f" - {built['reason']}" if built.get("reason") else ""))
-            
+        case "fix":
+            print(f"item #{args.id}: fix wanted - {fixes.want(db, settings, args.id, 'fleet', args.profile)}; "
+                  "the dispatcher starts it within the fleet's limits")

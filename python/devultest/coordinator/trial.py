@@ -84,8 +84,25 @@ def run(settings: Settings, profile_name: str, item_id: int | None = None, suite
     report = judge(settings, lease_id, line)
     with store.connect(settings.database) as db:
         agents.set_state(db, f"trial:{profile.harness}", json.dumps(
-            {"passed": report["passed"], "at": store.now(), "lease": lease_id, "profile": profile.name}))
+            {"passed": report["passed"], "at": store.now(), "lease": lease_id, "profile": profile.name,
+             "unit": sandbox.unit_hash(sandbox.AGENT)}))
     return report
+
+
+def passed(settings: Settings, harness: str) -> tuple[bool, str]:
+    """Whether a harness passed the edit trial on the agent unit as it is now (179) - and if not, why.
+    A pass recorded before trials kept the unit's fingerprint counts as none."""
+    with store.connect(settings.database) as db:
+        held = agents.get_state(db, f"trial:{harness}")
+    again = f"run: devultest fleet sandbox-check --trial --profile <a {harness} profile>"
+    if held is None:
+        return False, f"harness {harness} has not passed the edit trial - {again}"
+    record = json.loads(held)
+    if not record.get("passed"):
+        return False, f"harness {harness} failed its last edit trial ({record.get('at')}) - {again}"
+    if record.get("unit") != sandbox.unit_hash(sandbox.AGENT):
+        return False, f"the agent unit changed since harness {harness} passed the edit trial - {again}"
+    return True, ""
 
 
 def judge(settings: Settings, lease_id: int, line: str) -> dict:

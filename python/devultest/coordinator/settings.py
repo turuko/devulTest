@@ -51,6 +51,15 @@ class Profile:
 
 
 @dataclass(frozen=True)
+class SkillLimits:
+    """A skill's own limits, in place of its profile's (186): a fix reads more, edits and runs tests."""
+    budget_usd: float | None = None   # per lease, for api-key profiles
+    time_minutes: int | None = None
+    max_turns: int | None = None
+    test_runs: int | None = None      # test_patch runs a lease
+
+
+@dataclass(frozen=True)
 class FleetSettings:
     coordinator_url: str          # how an agent on this machine reaches the coordinator
     claude: Path = Path("/usr/local/bin/claude")
@@ -74,6 +83,7 @@ class Settings:
     github: GitHubSettings | None = None
     fleet: FleetSettings | None = None
     profiles: dict[str, Profile] = field(default_factory=dict)
+    skills: dict[str, SkillLimits] = field(default_factory=dict)
     
     @property
     def url(self) -> str:
@@ -151,5 +161,20 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
             raise SetupError(f"{path}: [profiles.{profile.name}] falls back for '{profile.fallback_for}', "
                              "which is not a profile")
 
+    limits: dict[str, SkillLimits] = {}
+    for name, table in top.table("skills", {}).items():
+        t = _Table(table, f"[skills.{name}]")
+        budget, minutes = t.number("budget_usd", 0.0), t.whole("time_minutes", 0)
+        turns, tests = t.whole("max_turns", 0), t.whole("test_runs", 0)
+        t.done()
+        if not (Path(__file__).resolve().parent.parent / "agents" / "skills" / name / "SKILL.md").is_file():
+            raise SetupError(f"{path}: [skills.{name}] - there is no skill called '{name}'")
+        if minutes > 50:              # the agent unit stops anything at an hour (RuntimeMaxSec=3600)
+            raise SetupError(f"{path}: [skills.{name}] time_minutes {minutes} - at most 50: the agent unit "
+                             "ends every lease at an hour, and the lease outlives its harness by ten minutes")
+        if min(budget, minutes, turns, tests) < 0:
+            raise SetupError(f"{path}: [skills.{name}] limits are positive")
+        limits[name] = SkillLimits(budget or None, minutes or None, turns or None, tests or None)
+
     top.done()
-    return Settings(path, host, port, names, database, projects, github, fleet, profiles)
+    return Settings(path, host, port, names, database, projects, github, fleet, profiles, limits)

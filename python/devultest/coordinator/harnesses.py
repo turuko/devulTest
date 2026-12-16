@@ -80,8 +80,10 @@ class ClaudeCode:
         """Headless, with only the coordinator's tools: no shell, no web, and no reads of its own
         credentials or config (119); edits only when the lease's work asks for them (138, 168) - its
         own Edit and Write, allowed in the worktree, denied under the guarded paths and its own
-        folders, and kept inside the working directory by its settings. The unit's mounts hold
-        whatever these rules miss (147). --bare only with an API key - it reads no OAuth token."""
+        folders, and kept inside the working directory by its settings. The unit's mounts hold whatever these rules miss (147). Never --bare: bare mode offers only shell,
+        Read and Edit - no Write, Glob or Grep; what it would skip is absent anyway (a fresh config folder, a
+        worktree stripped of .claude/ and .mcp.json, --strict-mcp-config). Glob and Grep are named, which is
+        what offers them on Linux."""
         api = profile.auth == "api-key"
         disallowed = [t for t in self.DISALLOWED if not (lease.edits and t in ("Edit", "Write"))]
         allowed = ["mcp__devultest__*", "Glob", "Grep"] + ([_edit(lease.worktree), "Write"] if lease.edits else [])
