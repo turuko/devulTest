@@ -78,7 +78,7 @@ def file(settings: Settings, lesson_id: int) -> dict:
     with store.connect(settings.database) as db:
         row = db.execute("SELECT * FROM lessons WHERE id = ?", (lesson_id,)).fetchone()
         run = db.execute("SELECT run FROM runs WHERE id = ?", (row["run_id"],)).fetchone() if row["run_id"] else None
-    if row["status"] != "pending":
+    if row["status"] != "pending" or not _claim(settings, lesson_id, "status", "pending", "filing"):
         return _answer(row)
     try:
         repo = _repo_for(settings, row)
@@ -120,7 +120,8 @@ def build_pr(settings: Settings, lesson_id: int) -> dict:
     with store.connect(settings.database) as db:
         row = db.execute("SELECT * FROM lessons WHERE id = ?", (lesson_id,)).fetchone()
         run = db.execute("SELECT run FROM runs WHERE id = ?", (row["run_id"],)).fetchone() if row["run_id"] else None
-    if row["status"] != "filed" or row["pr_state"] != "pending":
+    if row["status"] != "filed" or row["pr_state"] != "pending" \
+            or not _claim(settings, lesson_id, "pr_state", "pending", "building"):
         return _answer(row)
     built, reason = None, None
     try:
@@ -193,6 +194,9 @@ class Filer(threading.Thread):
         self.settings = settings
 
     def run(self) -> None:
+        with store.connect(self.settings.database) as db:      # one coordinator: nothing is mid-way at its start
+            db.execute("UPDATE lessons SET status = 'pending' WHERE status = 'filing'")
+            db.execute("UPDATE lessons SET pr_state = 'pending' WHERE pr_state = 'building'")        
         waiter = events.BUS.subscribe("lessons")
         while True:
             came = waiter.wait(RETRY_EVERY)
@@ -213,6 +217,14 @@ def _get_app(settings: Settings) -> github.App:
             raise github.GitHubError(0, "no [github] app configured")
         _app = github.App(settings.github, on_leak=functools.partial(scrub.alarm, settings))
     return _app
+
+
+def _claim(settings: Settings, lesson_id: int, column: str, was: str, now: str) -> bool:
+    """Takes a lesson's next step for this thread alone (206): the MCP call that proposed it and the
+    filer, woken by the issue's own webhook, would otherwise both file it or both build its PR."""
+    with store.connect(settings.database) as db:
+        return db.execute(f"UPDATE lessons SET {column} = ? WHERE id = ? AND {column} = ?",
+                          (now, lesson_id, was)).rowcount == 1
 
 
 def _repo_for(settings: Settings, row: sqlite3.Row) -> str:
