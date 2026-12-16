@@ -202,6 +202,15 @@ SCHEMA = [
     CREATE INDEX reviews_by_reviewer ON reviews (profile, model, harness);
     CREATE UNIQUE INDEX reviews_one_live ON reviews (fix_id) WHERE state = 'reviewing';
     """,
+    """
+    ALTER TABLE lessons ADD COLUMN edits TEXT;
+    ALTER TABLE lessons ADD COLUMN pr_state TEXT;
+    ALTER TABLE lessons ADD COLUMN pr_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE lessons ADD COLUMN pr_number INTEGER;
+    ALTER TABLE lessons ADD COLUMN pr_url TEXT;
+    ALTER TABLE lessons ADD COLUMN pr_branch TEXT;
+    ALTER TABLE lessons ADD COLUMN pr_reason TEXT;
+    """,
 ]
 
 

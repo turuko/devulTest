@@ -229,17 +229,22 @@ def register(server: MCPServer, settings: Settings) -> None:
     async def propose_lesson(text: str, target: str, half: str, skill: str | None = None,
                              item: int | None = None, run: str | None = None, machine: str | None = None,
                              model: str | None = None, harness: str | None = None,
-                             project: str | None = None) -> Answer:
+                             project: str | None = None, edits: list[dict[str, str]] | None = None) -> Answer:
         """Propose a change to the agents' guide or a skill - something you learned that the next
         agent should know. `target`: guide, or skill (then name it in `skill`). `half`: generic
         (true of devulTest for any project) or project (true of this project only). It is filed
         as a GitHub issue for the developer to accept or reject; it changes nothing by itself.
-        Say what to change and why, and name the item or run that showed it. A few a day at most."""
+        Say what to change and why, and name the item or run that showed it. A few a day at most.
+        `edits` (optional): the change itself, as up to 5 replacements `{"old": …, "new": …}` in
+        the one file the lesson is about - the generic guide or a skill's SKILL.md, or the
+        project's guide or a skill's project.md - each old text copied exactly and found exactly
+        once; `old` empty, alone, creates a project.md a skill lacks. A skill's frontmatter is not
+        a lesson's to change. With edits, a draft PR is opened for the developer to merge."""
         def ask(db: sqlite3.Connection, me: str) -> dict:
             name = which(db, project)
             run_id = queries.find_run(db, name, run, machine)["id"] if run is not None else None
             return {"lesson": lessons.propose(db, settings, name, me, text, target, half, skill, item,
-                                              run_id, model, harness)}
+                                              run_id, model, harness, edits)}
         proposed = await call("note", ask)
         return await run_in_threadpool(lessons.file, settings, proposed["lesson"])
 

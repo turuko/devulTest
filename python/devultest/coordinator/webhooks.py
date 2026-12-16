@@ -59,7 +59,8 @@ def handle(settings: Settings, secret: bytes, event: str, delivery: str, signatu
         pr = payload.get("pull_request") or {}
         if not ((pr.get("head") or {}).get("ref") or "").startswith(github.OURS):
             return 202, f"pull_request {payload.get('action')} {repo}#{pr.get('number')}: not ours"
-        events.BUS.post("pulls", (repo, pr.get("number")))
+        lesson = (pr.get("head") or {}).get("ref", "").startswith(github.OURS + "lesson-")
+        events.BUS.post("lessons" if lesson else "pulls", (repo, pr.get("number")))
         return 202, f"pull_request {payload.get('action')} {repo}#{pr.get('number')}"
     if event == "push":
         if repo not in _repos(settings) | {settings.github.devultest_repository if settings.github else ""}:

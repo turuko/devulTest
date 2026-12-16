@@ -80,6 +80,9 @@ def main(args, settings: Settings) -> int:
                     print(f"  {row['id']:<4} {row['status']:<9} {where:<14} {row['half']:<8} by {row['author']:<14} "
                           f"{row['url'] or row['last_error'] or ''}")
                     print(f"       {row['text'].strip().splitlines()[0][:100]}")
+                    if row["pr_state"]:
+                        print(f"       edit: PR {row['pr_state']}" + (f" {row['pr_url']}" if row["pr_url"] else "")
+                              + (f" - {row['pr_reason']}" if row["pr_reason"] else ""))
             case "sandbox-check":
                 db.commit()                        # the check opens its own connections
                 if args.trial:
