@@ -267,6 +267,23 @@ def commit_exists(settings: Settings, project_name: str, ref: str) -> bool:
         return bool(_git(project, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], root, log, check=False))
 
 
+def have_commit(settings: Settings, project_name: str, sha: str) -> bool:
+    """Whether the checkout holds a commit - fetched now if it does not, however recent the last fetch
+    (a CI run's commit can be newer than it)."""
+    project = settings.projects.get(project_name)
+    if project is None or not REF.match(sha):
+        return False
+    log = io.StringIO()
+    with GIT_LOCK:
+        root = ensure_checkout(settings, project, log)
+        has = lambda: bool(_git(project, ["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], root, log, check=False))
+        if has():
+            return True
+        _git(project, ["fetch", "--prune", "--tags", "--force", "origin"], root, log, check=False)
+        _fetched[project.name] = time.monotonic()
+        return has()
+
+
 def _git(project, args: list[str], cwd: Path, log, check: bool = True) -> str:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0",
                GIT_SSH_COMMAND=f"ssh -i {project.deploy_key} -o IdentitiesOnly=yes "

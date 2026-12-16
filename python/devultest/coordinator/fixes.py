@@ -261,14 +261,18 @@ def launch(settings: Settings, item_id: int, profile: Profile, started_by: str, 
             if not ok:
                 raise Refused(why)
     with store.connect(settings.database) as db:
+        item = work._get(db, item_id)
+        ref = reference(db, settings, item)
+    if ref is not None and not runs.have_commit(settings, item["project"], ref["commit_sha"]):
+        raise Refused(f"commit {ref['commit_sha'][:7]} of run {ref['run']} is not in the repository the coordinator fetches")
+    with store.connect(settings.database) as db:
         if writer.auth == "api-key" and settings.fleet and agents.spent_today(db) >= settings.fleet.daily_usd:
             raise Refused(f"today's spend has reached the cap of ${settings.fleet.daily_usd:.2f}")
         item = work._get(db, item_id)
         kind, why = kind_for(db, item, asked=not automatic)
         if kind is None:
             raise Refused(why)
-        ref = reference(db, settings, item)
-        if ref is None:
+        if ref is None or reference(db, settings, item) is None:
             raise Refused(_no_reference(item))
         lease_id = store.inserted(db.execute(
             """INSERT INTO leases (project, item_id, profile, model, harness, auth, status, started, started_by, pass)

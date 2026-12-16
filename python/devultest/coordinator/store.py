@@ -186,6 +186,11 @@ SCHEMA = [
     CREATE INDEX fixes_by_writer ON fixes (profile, model, harness);
     CREATE UNIQUE INDEX fixes_one_live ON fixes (item_id) WHERE state IN ('writing', 'gating');
     """,
+    """
+    ALTER TABLE prs ADD COLUMN fix_id INTEGER REFERENCES fixes(id);
+    ALTER TABLE prs ADD COLUMN check_run INTEGER;
+    ALTER TABLE prs ADD COLUMN cleared_said INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

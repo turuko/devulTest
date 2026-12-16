@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial, fixes
+from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial, fixes, fixprs
 from .settings import Settings
 
 
@@ -135,6 +135,11 @@ def _work(db, args, settings: Settings) -> None:
             db.commit()                        # the build opens its own connections
             built = prs.build_now(settings, args.id, "fleet")
             print(f"item #{args.id}: baseline PR {built['state']}"
+                  + (f" - {built['url']}" if built.get("url") else "") + (f" - {built['reason']}" if built.get("reason") else ""))
+        case "fixpr":
+            db.commit()                        # the build opens its own connections
+            built = fixprs.build_now(settings, args.id, "fleet")
+            print(f"item #{args.id}: fix PR {built['state']}"
                   + (f" - {built['url']}" if built.get("url") else "") + (f" - {built['reason']}" if built.get("reason") else ""))
         case "fix":
             print(f"item #{args.id}: fix wanted - {fixes.want(db, settings, args.id, 'fleet', args.profile)}; "

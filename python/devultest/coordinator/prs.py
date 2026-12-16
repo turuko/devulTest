@@ -1,8 +1,8 @@
 """Pull requests (4c, decisions 143-145, 151): commits the coordinator makes itself, through GitHub's
 API, on branches under devultest/ - and every PR kept in step with its work item. Step 1: baseline
 PRs, built when the developer's verdict says accept_baseline, from the clean CI run the coordinator
-holds for each machine; only that machine's baseline file changes. Also the push watch: a push by the
-App's own bot outside devultest/ drains the fleet and raises an alert issue."""
+holds for each machine; only that machine's baseline file changes. Step 3a-2: fix PRs (fixprs). Also
+the push watch: a push by the App's own bot outside devultest/ drains the fleet and raises an alert issue."""
 from __future__ import annotations
 
 import io
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .. import baseline, records
 from ..errors import Refused
-from . import agents, events, github, issues, runs, store, work
+from . import agents, events, github, issues, runs, store, work, fixprs
 from .settings import Settings
 
 SWEEP = 600                        # seconds between passes that re-read every open PR
@@ -73,6 +73,7 @@ def sync(settings: Settings, touched: set[tuple[str, int]] | None = None, sweep:
             done["closed"] += 1
         except github.GitHubError as e:
             done["errors"].append(f"PR {row['url']}: {e}")
+    fixprs.sync(settings, done, sweep)
     for row in live:
         try:
             refresh(settings, row["id"])
@@ -314,13 +315,13 @@ def _body(plan: dict, machines: list[str], skipped: list[str], paths: list[str],
     return "\n".join(out)
 
 
-def _end(settings: Settings, row_id: int, item_id: int, state: str, reason: str) -> dict:
+def _end(settings: Settings, row_id: int, item_id: int, state: str, reason: str, kind: str = BASELINE) -> dict:
     with store.connect(settings.database) as db:
         attempts = db.execute("SELECT attempts FROM prs WHERE id = ?", (row_id,)).fetchone()["attempts"]
         db.execute("UPDATE prs SET state = ?, reason = ?, updated = ? WHERE id = ?", (state, reason, store.now(), row_id))
         if state == "refused" or attempts in (1, TRIES):      # a failure said once, and once more when given up
             work._event(db, item_id, store.now(), "pr refused" if state == "refused" else "pr failed", "coordinator",
-                        detail=f"baseline: {reason}" + (" - given up" if state == "failed" and attempts >= TRIES else ""))
+                        detail=f"{kind}: {reason}" + (" - given up" if state == "failed" and attempts >= TRIES else ""))
     return {"item": item_id, "state": state, "reason": reason}
 
 
@@ -355,8 +356,10 @@ def refresh(settings: Settings, row_id: int) -> None:
             work._event(db, row["item_id"], now, "pr merged", "coordinator", detail=f"{row['kind']}: {row['url']}")
             if work._get(db, row["item_id"])["status"] != "closed":
                 work.close(db, row["item_id"], "github", f"{row['kind']} accepted in {row['url']}")
+            fixprs.outcome(db, row, merged=True)
         elif pr.get("state") == "closed" and not pr.get("merged") and state == "open":
             state = "closed"
+            fixprs.outcome(db, row, merged=False)
             work._event(db, row["item_id"], now, "pr closed", "coordinator",
                         detail=f"{row['url']} closed without merging - the item stays as it is")
         elif pr.get("state") == "open" and state == "closed":

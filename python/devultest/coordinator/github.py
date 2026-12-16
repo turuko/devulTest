@@ -23,6 +23,7 @@ from .settings import GitHubSettings
 
 OURS = "devultest/"                    # the only branches the App may write (151)
 WRITE = ("contents", "pull_requests")  # what a pull request's builder asks for, per repository
+CHECKS = "checks"                      # check runs only - it cannot start or change a workflow (182)
 REPO = re.compile(r"^(?:git@github\.com:|https://github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 
 
@@ -134,6 +135,26 @@ class App:
                                                                   "content": text} for path, text in files.items()]},
                                ok=(201,))
         return answer["sha"]
+
+    def blob(self, repo: str, data: bytes) -> str:
+        """A blob of any bytes - for a file that is not UTF-8 text."""
+        _, answer = self._call("POST", f"/repos/{repo}/git/blobs", self._token(repo, WRITE),
+                               {"content": base64.b64encode(data).decode(), "encoding": "base64"}, ok=(201,))
+        return answer["sha"]
+
+    def tree_from(self, repo: str, base_tree: str, entries: list[dict]) -> str:
+        """A tree: `base_tree` with these entries - {path, mode, and content (text), sha (a blob) or
+        sha None (deleted)} - in place."""
+        _, answer = self._call("POST", f"/repos/{repo}/git/trees", self._token(repo, WRITE),
+                               {"base_tree": base_tree, "tree": [{"type": "blob", **e} for e in entries]}, ok=(201,))
+        return answer["sha"]
+
+    def check_run(self, repo: str, head_sha: str, name: str, conclusion: str, title: str, summary: str) -> int:
+        """A finished check run on a commit - how the gate shows on a pull request (182, 187)."""
+        _, answer = self._call("POST", f"/repos/{repo}/check-runs", self._token(repo, CHECKS),
+                               {"name": name, "head_sha": head_sha, "status": "completed", "conclusion": conclusion,
+                                "output": {"title": title[:250], "summary": summary[:60000]}}, ok=(201,))
+        return answer["id"]
 
     def commit_on(self, repo: str, message: str, tree: str, parent: str) -> str:
         """A commit by the App - no author given, so GitHub signs it as the App's."""
