@@ -209,6 +209,7 @@ def want(db: sqlite3.Connection, settings: Settings, item_id: int, by: str, prof
 def due(db: sqlite3.Connection, settings: Settings) -> list[tuple[int, str | None, str, bool, str | None]]:
     """Items a fix should start for now: (item, pinned profile, started by, automatic, since - when
     it fell due: the /fix, or the newest triage, verdict or run that asked for it). Wanted ones
+    first; then those whose agreed triage or verdict asks for one - at most AUTOMATIC each, none
     while a fix of theirs passed the gate, and none again after a refusal until something new comes."""
     live = f"SELECT 1 FROM fixes f WHERE f.item_id = i.id AND f.state IN {LIVE}"
     statuses = ", ".join(f"'{s}'" for s in work.FIXABLE)
