@@ -12,6 +12,7 @@ import json
 import sqlite3
 import tomllib
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 from .. import config
 from ..errors import Refused
@@ -23,6 +24,7 @@ KINDS = patch.SCOPES                        # fix_code, fix_test - the recommend
 AUTOMATIC = 2                               # fixes started without a judge's /fix, per item (174)
 WARMUP = 5                                  # outcomes each eligible profile needs before any is ranked (175)
 EXPLORE = 5                                 # after it, one fix in this many goes to the least-measured
+HOLD = timedelta(minutes=10)                # in warm-up, a fix waits this long for a busy least-measured writer (200)
 LIVE = ("writing", "gating")
 SCORE = {"no_patch": 0.0, "failed": 0.0, "passed": 0.5}      # 3a-2 adds merged 1.0 and closed 0.0 (185)
 CUT = ("could not start", "restarted", "credits ran out")    # a lease ended by what is not the writer's
@@ -137,11 +139,13 @@ def records(db: sqlite3.Connection) -> dict[tuple[str, str, str], dict]:
     return out
 
 
-def choose(db: sqlite3.Connection, settings: Settings, pinned: str | None = None) -> tuple[Profile | None, str]:
+def choose(db: sqlite3.Connection, settings: Settings, pinned: str | None = None,
+           since: str | None = None) -> tuple[Profile | None, str]:
     """The writer for the next fix, and why it (175): while any eligible profile has fewer than
-    WARMUP outcomes, the least-measured with room; then the best record, cost breaking ties - and
-    one fix in EXPLORE to the least-measured. The config's order only breaks ties. `pinned`: /fix
-    <profile> - that one, if it may fix and has room."""
+    WARMUP outcomes, the least-measured - waited for while it is busy, up to HOLD from `since`, when
+    the fix fell due (200), then the least-measured with room; then the best record, cost breaking
+    ties - and one fix in EXPLORE to the least-measured. The config's order only breaks ties.
+    `pinned`: /fix <profile> - that one, if it may fix and has room."""
     candidates, why_not = eligible(db, settings)
     if pinned is not None:
         candidates = [p for p in candidates if p.name == pinned or p.fallback_for == pinned]
@@ -160,7 +164,12 @@ def choose(db: sqlite3.Connection, settings: Settings, pinned: str | None = None
     if pinned is not None:
         return room[0], f"asked for {pinned}"
     if min(n(p) for p in candidates) < WARMUP:
-        return least, f"warm-up: {least.name} has {n(least)} of {WARMUP} outcomes"
+        fewest = min(candidates, key=lambda p: (n(p), order[p.name]))
+        held = n(fewest) < n(least) and _running(db, fewest) >= fewest.concurrent    # busy, not capped
+        if held and since and datetime.now(timezone.utc) - datetime.fromisoformat(since) < HOLD:
+            return None, f"busy: warm-up waits for {fewest.name} ({n(fewest)} of {WARMUP} outcomes)"
+        return least, f"warm-up: {least.name} has {n(least)} of {WARMUP} outcomes" + \
+            (f" - {fewest.name} was busy for {int(HOLD.total_seconds() // 60)} minutes" if held else "")
     if sum(r["n"] for r in recs.values()) % EXPLORE == EXPLORE - 1:
         return least, f"one fix in {EXPLORE} to the least-measured: {least.name}, {n(least)} outcomes"
     rec = lambda p: recs[_key(p.name, p.model, p.harness)]
@@ -197,20 +206,23 @@ def want(db: sqlite3.Connection, settings: Settings, item_id: int, by: str, prof
     return said
 
 
-def due(db: sqlite3.Connection, settings: Settings) -> list[tuple[int, str | None, str, bool]]:
-    """Items a fix should start for now: (item, pinned profile, started by, automatic). Wanted ones
-    first; then those whose agreed triage or verdict asks for one - at most AUTOMATIC each, none
+def due(db: sqlite3.Connection, settings: Settings) -> list[tuple[int, str | None, str, bool, str | None]]:
+    """Items a fix should start for now: (item, pinned profile, started by, automatic, since - when
+    it fell due: the /fix, or the newest triage, verdict or run that asked for it). Wanted ones
     while a fix of theirs passed the gate, and none again after a refusal until something new comes."""
     live = f"SELECT 1 FROM fixes f WHERE f.item_id = i.id AND f.state IN {LIVE}"
     statuses = ", ".join(f"'{s}'" for s in work.FIXABLE)
-    out: list[tuple[int, str | None, str, bool]] = []
+    out: list[tuple[int, str | None, str, bool, str | None]] = []
     for row in db.execute(f"""SELECT i.id, i.fix_wanted FROM items i WHERE i.fix_wanted IS NOT NULL
                               AND i.lease_holder IS NULL AND i.status IN ({statuses}) AND NOT EXISTS ({live})
                               ORDER BY i.id"""):
         asked = json.loads(row["fix_wanted"])
-        out.append((row["id"], asked.get("profile"), asked.get("by") or "fix wanted", False))
+        out.append((row["id"], asked.get("profile"), asked.get("by") or "fix wanted", False, asked.get("at")))
     for item in db.execute(
-            f"""SELECT i.* FROM items i WHERE i.fix_wanted IS NULL AND i.lease_holder IS NULL
+            f"""SELECT i.*, max(coalesce((SELECT max(created) FROM verdicts WHERE item_id = i.id), ''),
+                               coalesce((SELECT max(created) FROM results WHERE item_id = i.id), ''),
+                               coalesce((SELECT max(attached) FROM item_runs WHERE item_id = i.id), '')) AS since
+                FROM items i WHERE i.fix_wanted IS NULL AND i.lease_holder IS NULL
                 AND i.status IN ('agreed', 'triaged', 'disputed') AND NOT EXISTS ({live})
                 AND NOT EXISTS (SELECT 1 FROM fixes f WHERE f.item_id = i.id AND f.state = 'passed')
                 AND (SELECT count(*) FROM fixes f WHERE f.item_id = i.id AND f.automatic = 1
@@ -221,7 +233,7 @@ def due(db: sqlite3.Connection, settings: Settings) -> list[tuple[int, str | Non
                                           coalesce((SELECT max(attached) FROM item_runs WHERE item_id = i.id), '')))
                 ORDER BY i.id""").fetchall():
         if kind_for(db, item, asked=False)[0] is not None:
-            out.append((item["id"], None, "dispatcher", True))
+            out.append((item["id"], None, "dispatcher", True, item["since"] or None))
     return out
 
 
@@ -231,12 +243,12 @@ def start_due(settings: Settings) -> list[dict]:
     with store.connect(settings.database) as db:
         found = due(db, settings)
     started = []
-    for item_id, pinned, by, automatic in found:
+    for item_id, pinned, by, automatic, since in found:
         with store.connect(settings.database) as db:
-            profile, why = choose(db, settings, pinned)
+            profile, why = choose(db, settings, pinned, since)
         if profile is None:
             if "busy" in why:
-                continue                      # waits for room - a wanted fix stays wanted
+                continue                      # waits for room, or for its writer (200) - a wanted fix stays wanted
             _refuse(settings, item_id, by, automatic, why)
             continue
         try:
