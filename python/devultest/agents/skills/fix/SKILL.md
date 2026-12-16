@@ -34,7 +34,7 @@ The item has been triaged - by two models that agreed, or by the developer's ver
 5. Edit - Edit for a change to a file, Write for a new one.
 6. `test_patch` with the item's suite, then `run_status(request, wait=120)` until it is done. Read the run with `get_diff` and `get_failures`: the item's keys should be gone, and nothing new failing or moved. You have a few patched runs - the prompt says how many; spend them on evidence, not on guessing.
 7. If something else moved, decide whether your change should have moved it. If not, narrow the change and test again. If it should, say why in `risks`.
-8. Once the suite is right, one `test_patch` with no suites - the default set - if you have a run left, so the gate holds no surprise.
+8. Once the suite is right, one `test_patch` with no suites - the default set - so the gate holds no surprise. Keep a run for it: it is the last thing you do before submitting.
 9. `submit_result(item, "fix", result)`. If it is rejected, read every reason, correct it, submit again. Leave the worktree as your final patch: what is in it when you stop is what the gate runs.
 10. If this skill did not fit what you found, `propose_lesson` for it, naming the item.
 
