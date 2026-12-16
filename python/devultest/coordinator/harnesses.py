@@ -61,7 +61,7 @@ class ClaudeCode:
     folders: tuple[str, ...] = ("claude", "home")
     transcript: str = "claude/projects/**/*.jsonl"
     MODELS = ("fable", "opus", "sonnet", "haiku")      # an alias, or the line inside a full id
-    DISALLOWED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch")
+    DISALLOWED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task")
     CREDIT = re.compile(r"credit balance|insufficient (?:credit|funds)|billing", re.I)
     
     def private_files(self, lease: Lease) -> dict[str, str]:
@@ -84,12 +84,12 @@ class ClaudeCode:
         whatever these rules miss (147). --bare only with an API key - it reads no OAuth token."""
         api = profile.auth == "api-key"
         disallowed = [t for t in self.DISALLOWED if not (lease.edits and t in ("Edit", "Write"))]
-        allowed = ["mcp__devultest__*"] + ([_edit(lease.worktree), "Write"] if lease.edits else [])
+        allowed = ["mcp__devultest__*", "Glob", "Grep"] + ([_edit(lease.worktree), "Write"] if lease.edits else [])
         denied = [*disallowed, _read(lease.private), _read(lease.root / "claude"), "Read(//proc/**)", "Read(//etc/**)"]
         if lease.edits:
             denied += [_edit(lease.private), _edit(lease.root / "claude"), _edit(lease.root / "home"),
                        *(_edit(lease.worktree / g, whole=False) for g in lease.guarded)]
-        argv = [str(fleet.claude)] + (["--bare"] if api else []) + [
+        argv = [str(fleet.claude),
             "-p", lease.prompt, "--model", profile.model,
             "--mcp-config", str(lease.private / "mcp.json"), "--strict-mcp-config",
             "--permission-mode", "dontAsk",

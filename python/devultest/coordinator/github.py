@@ -14,9 +14,11 @@ import time
 import urllib.error
 import urllib.request
 import urllib.parse
+from collections.abc import Callable
 import jwt
 
 from .. import __version__
+from . import scrub
 from .settings import GitHubSettings
 
 OURS = "devultest/"                    # the only branches the App may write (151)
@@ -28,6 +30,10 @@ class GitHubError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(f"GitHub answered {status}: {message}" if status else message)
         self.status = status
+
+
+class Leak(GitHubError):
+    """A write refused by the scrub: retrying it sends the same secret again - never retry."""
 
 
 def defuse(text: str) -> str:
@@ -45,11 +51,14 @@ def repo_of(url: str) -> str:
 
 
 class App:
-    def __init__(self, settings: GitHubSettings):
+    def __init__(self, settings: GitHubSettings, on_leak: Callable[[App, str, str, list[str]], None] | None = None):
         self.settings = settings
         self._tokens: dict[tuple[str, tuple[str, ...]], tuple[str, float]] = {}
         self._lock = threading.Lock()
         self._bot: str | None = None
+        self._held: dict[str, str] | None = None
+        self._on_leak = on_leak           # what a refused write sets off: the fleet drained, an alert (156)
+        self._alarming = False
 
     # --- the calls the coordinator makes -------------------------------------------------------
 
@@ -195,6 +204,18 @@ class App:
 
     def _call(self, method: str, path: str, token: str, body: dict | None = None, ok=(200,),
               bearer: bool = False) -> tuple[int, dict]:
+        if body is not None and not bearer:                 # every write the App makes: the scrub (156, 169)
+            if self._held is None:
+                self._held = scrub.held(self.settings.private_key, self.settings.webhook_secret_file)
+            found = scrub.check(body, self._held)
+            if found:
+                if self._on_leak is not None and not self._alarming:
+                    self._alarming = True
+                    try:
+                        self._on_leak(self, method, path, found)
+                    finally:
+                        self._alarming = False
+                raise Leak(0, f"refused: the text held {', '.join(found)} - nothing was sent")
         request = urllib.request.Request(
             self.settings.api_url.rstrip("/") + path, method=method,
             data=None if body is None else json.dumps(body).encode(),

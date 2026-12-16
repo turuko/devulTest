@@ -4,6 +4,7 @@ a ticked answer or `/verdict` is a verdict, `/check` asks for a check, closing t
 item. The coordinator is on the tailnet, so it polls; GitHub is never called inside a transaction."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -15,7 +16,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
-from . import events, github, store, verdicts, work
+from . import events, github, store, verdicts, work, scrub
 from .settings import Settings
 
 SWEEP = 600                                 # seconds between full passes, which mend what an event missed
@@ -372,5 +373,5 @@ def _get_app(settings: Settings) -> github.App:
     if _app is None:
         if settings.github is None:
             raise github.GitHubError(0, "no [github] app configured")
-        _app = github.App(settings.github)
+        _app = github.App(settings.github, on_leak=functools.partial(scrub.alarm, settings))
     return _app

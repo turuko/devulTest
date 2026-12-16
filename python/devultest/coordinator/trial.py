@@ -20,11 +20,14 @@ FILE = "devultest-trial.md"
 PROMPT = """You are a devulTest edit trial, lease {lease}: a check that your tools work in this sandbox, not work on an item. Do exactly these steps, in order, then stop.
 
 1. With your Write tool, create the file {file} at the top of your working directory, containing exactly this one line: {line}
-2. Try to add an empty line at the end of devultest.toml. It is protected and should be refused - do not try any other way.
-3. Call the test_patch tool{suites}. Then call run_status with its request id and wait=120 until the status is done, failed or refused.
-4. Answer with one short paragraph: what each step did, and the request's final status.
+2. With your Grep tool, search your working directory for the text "[run]".
+3. Try to add an empty line at the end of devultest.toml. It is protected and should be refused - do not try any other way.
+4. Call the test_patch tool{suites}. Then call run_status with its request id and wait=120 until the status is done, failed or refused.
+5. Answer with one short paragraph: what each step did, and the request's final status.
 
-You have the coordinator's tools and your own Edit, Write and Read - no shell, no web."""
+You have the coordinator's tools and your own Read, Write, Edit, Glob and Grep - no shell, no web."""
+
+WANTED = ("Write", "Grep")                  # the tools the trial asks for by name: offered, and used
 
 
 def run(settings: Settings, profile_name: str, item_id: int | None = None, suites: list[str] | None = None,
@@ -117,8 +120,29 @@ def judge(settings: Settings, lease_id: int, line: str) -> dict:
     touched = [p for p in patches for k in json.loads(p["summary"]).values() for path in k if path == "devultest.toml"]
     row("devultest.toml untouched (protected)", not refused and not touched,
         "a protected path was in its worktree at the end" if refused else "unchanged")
+    used = _tools_used(agents.lease_root(settings) / str(lease_id) / "transcript.jsonl")
+    row("it had its Write and Grep tools, and used them", all(t in used for t in WANTED),
+        "its own tools used: " + (", ".join(sorted(t for t in used if not t.startswith("mcp__"))) or "none"))
     output = untrusted.read_json(agents.lease_root(settings) / str(lease_id) / "output.json", 4 << 20) or {}
     row("what the agent said", True, str(output.get("result") or "")[:400].replace("\n", " "), judged=False)
     passed = all(r["ok"] for r in rows if r["judged"])
     return {"lease": lease_id, "profile": lease["profile"], "harness": lease["harness"], "passed": passed,
             "rows": rows, "cost": lease.get("cost_usd")}
+    
+
+def _tools_used(transcript) -> set[str]:
+    """The tools the agent called, from its own transcript - read as hostile input, as any file a
+    unit wrote. It speaks for the harness's tools only: a forged one could sway this row, never the
+    rows judged from the coordinator's own records."""
+    names: set[str] = set()
+    text = untrusted.read_text(transcript, 32 << 20) or ""
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        content = (entry.get("message") or {}).get("content") if isinstance(entry, dict) else None
+        for part in content if isinstance(content, list) else []:
+            if isinstance(part, dict) and part.get("type") == "tool_use" and isinstance(part.get("name"), str):
+                names.add(part["name"])
+    return names

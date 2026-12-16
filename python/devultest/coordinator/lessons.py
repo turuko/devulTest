@@ -4,6 +4,7 @@ project's own - and accepted or rejected there by the user, who makes the edit. 
 cannot take now is kept and filed later."""
 from __future__ import annotations
 
+import functools
 import re
 import sqlite3
 import threading
@@ -12,7 +13,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from ..errors import Refused
-from . import events, github, skills, store
+from . import events, github, skills, store, scrub
 from .settings import Settings
 
 MAX_TEXT = 4000
@@ -68,6 +69,8 @@ def file(settings: Settings, lesson_id: int) -> dict:
         app.ensure_label(repo, *LABEL)
         issue = app.open_issue(repo, _title(row), _body(row, run["run"] if run else None), [LABEL[0]])
         update = ("filed", repo, issue["number"], issue["url"], None)
+    except github.Leak as e:                     # its text carries a secret: never filed, never retried
+        update = ("failed", None, None, None, str(e))    
     except github.GitHubError as e:
         attempts = row["attempts"] + 1
         update = ("pending" if attempts < MAX_ATTEMPTS else "failed", None, None, None, str(e))
@@ -133,7 +136,7 @@ def _get_app(settings: Settings) -> github.App:
     if _app is None:
         if settings.github is None:
             raise github.GitHubError(0, "no [github] app configured")
-        _app = github.App(settings.github)
+        _app = github.App(settings.github, on_leak=functools.partial(scrub.alarm, settings))
     return _app
 
 
