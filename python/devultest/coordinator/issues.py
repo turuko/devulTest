@@ -327,6 +327,10 @@ def _render(view: dict) -> tuple[str, set[str]]:
                 out.append("- also changed: " + ", ".join(f"`{d(m)}`" for m in (g["moves"] + g["gone"])[:12]))
         elif f.get("reason") and f["state"] not in ("writing", "gating"):
             out.append(f"- {d(f['reason'])}")
+        for rv in [r for r in view.get("reviews", []) if r["fix"] == f["fix"]]:
+            out.append(f"- review {rv['review']}: " + (f"**{rv['verdict']}** by {rv['profile']} ({rv['model']})"
+                       + (f", {rv['concerns']} concern(s)" if rv["concerns"] else "") + (", with a probe" if rv["probe"] else "")
+                       if rv["verdict"] else f"{rv['state']}" + (f" - {d(rv['reason'])}" if rv["reason"] else "")))
     ticks: set[str] = set()
     v = view.get("verdict")
     if view["results"]:

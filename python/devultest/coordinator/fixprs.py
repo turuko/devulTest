@@ -1,22 +1,25 @@
-"""Fix pull requests (4c step 3a-2, decisions 180, 182, 187, 189-192): a fix whose gate passed becomes a
-draft PR - its final patch committed through GitHub's API by the App on `devultest/fix-item-<n>`, cut
-from the commit the gate proved, into the branch the item was seen on - with the gate posted as a check
-run on it. Agent-written bytes leave the VPS here for the first time: every file passes the scrub in
-the App's one request path, and a hit refuses the PR for good. CI on the branch waits for the developer
-(`tests.yml` ignores `devultest/fix-*`). A merge counts 1 for the writer, a PR the developer closes 0;
-a later verdict that no longer wants a fix closes the draft and leaves the writer's ½."""
+"""Fix pull requests (4c step 3a-2, decisions 180, 182, 187, 189-192; the review, 3b, 193-199): a fix
+whose gate passed, once its review is in, becomes a draft PR - its final patch committed through
+GitHub's API by the App on `devultest/fix-item-<n>`, cut from the commit the gate proved, into the
+branch the item was seen on - with the gate and the review posted as check runs on it. Agent-written
+bytes leave the VPS here: every file passes the scrub in the App's one request path, and a hit refuses
+the PR for good. CI on the branch waits for the developer (`tests.yml` ignores `devultest/fix-*`). A
+merge counts 1 for the writer, a PR the developer closes 0; a later verdict that no longer wants a fix
+closes the draft and leaves the writer's ½. The reviewer is scored from the developer's ticks (197)."""
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import sqlite3
 
 from ..errors import Refused
-from . import fixes, github, issues, patch, store, work
+from . import fixes, github, issues, patch, reviews, store, work
 from .settings import Settings
 
 FIX = "fix"
 CHECK = "devultest gate"
+REVIEW_CHECK = "devultest review"
 TRIES = 5                                   # a build GitHub keeps failing is given up after this many
 MERGED, CLOSED = 1.0, 0.0                   # a writer's outcome when its PR is merged or closed by a person (185)
 
@@ -35,6 +38,8 @@ def sync(settings: Settings, done: dict, sweep: bool) -> None:
         wanted = [r["id"] for r in db.execute(
             f"""SELECT f.id FROM fixes f JOIN items i ON i.id = f.item_id
                 WHERE f.state = 'passed' AND i.status != 'closed'
+                  AND EXISTS (SELECT 1 FROM reviews r WHERE r.fix_id = f.id AND r.state IN {reviews.ENDED})
+                  AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.fix_id = f.id AND r.state = 'reviewing')
                   AND NOT EXISTS (SELECT 1 FROM prs p WHERE p.fix_id = f.id)
                   AND NOT EXISTS (SELECT 1 FROM prs p WHERE p.item_id = f.item_id AND p.kind = '{FIX}'
                                   AND p.state IN ('building', 'open'))
@@ -84,11 +89,21 @@ def sync(settings: Settings, done: dict, sweep: bool) -> None:
             done["errors"].append(f"PR {row['url']}: {e}")
 
 
-def outcome(db: sqlite3.Connection, row: sqlite3.Row, merged: bool) -> None:
-    """A fix PR's end decides its writer's outcome (185): merged 1, closed unmerged by a person 0."""
+def outcome(db: sqlite3.Connection, row: sqlite3.Row, merged: bool, body: str = "") -> None:
+    """A fix PR's end decides its writer's outcome (185): merged 1, closed unmerged by a person 0 - and
+    its reviewer's, from the developer's ticks on its concerns (197)."""
     if row["kind"] == FIX and row["fix_id"] is not None:
         db.execute("UPDATE fixes SET outcome = ?, updated = ? WHERE id = ?",
                    (MERGED if merged else CLOSED, store.now(), row["fix_id"]))
+        reviews.score(db, row["fix_id"], merged, body)
+
+
+def ticks(db: sqlite3.Connection, row: sqlite3.Row, body: str) -> None:
+    """The ticks on an open fix PR's concerns, kept as they stand - a later /fix is told them (198)."""
+    if row["kind"] == FIX and row["fix_id"] is not None:
+        ticked = reviews.ticks_in(body)
+        for r in db.execute("SELECT id FROM reviews WHERE fix_id = ? AND state = 'done'", (row["fix_id"],)).fetchall():
+            db.execute("UPDATE reviews SET ticks = ? WHERE id = ?", (json.dumps(sorted(ticked.get(r["id"], []))), r["id"]))
 
 
 def build_now(settings: Settings, item_id: int, actor: str) -> dict:
@@ -172,9 +187,19 @@ def _plan(settings: Settings, db: sqlite3.Connection, fix_id: int) -> dict:
     result = json.loads(fix["result"]) if fix["result"] else {}
     tests = [dict(r) for r in db.execute(
         "SELECT id, status, run, suites FROM requests WHERE lease_id = ? ORDER BY id", (fix["lease_id"],))]
+    review = db.execute("SELECT * FROM reviews WHERE fix_id = ? ORDER BY id DESC LIMIT 1", (fix_id,)).fetchone()
+    probe, probe_runs = [], []
+    if review is not None and review["probe_patch_id"]:
+        probe = patch.load(db, review["probe_patch_id"])[1]
+    if review is not None and review["lease_id"]:
+        probe_runs = [dict(r) for r in db.execute(
+            """SELECT q.id, q.status, q.run, q.suites, p.kind FROM requests q JOIN patches p ON p.id = q.patch_id
+               WHERE q.lease_id = ? ORDER BY q.id""", (review["lease_id"],))]
     return {"fix": dict(fix), "item": dict(item), "project": project, "changes": changes, "patch": header,
             "lease": dict(lease) if lease else {}, "triage": triage, "verdict": dict(verdict) if verdict else None,
-            "result": result, "gate": json.loads(fix["gate"]), "tests": tests}
+            "result": result, "gate": json.loads(fix["gate"]), "tests": tests,
+            "review": dict(review) if review else None, "probe": probe, "probe_runs": probe_runs,
+            "old": {c.path: _old(settings, project, fix["commit_sha"], c.path) for c in probe if c.kind != "added"}}
 
 
 def _build(settings: Settings, plan: dict) -> dict:
@@ -211,6 +236,9 @@ def _build(settings: Settings, plan: dict) -> dict:
     check, check_error = None, None
     try:
         check = app.check_run(repo, pr["head"], CHECK, conclusion, _check_title(gate), _check_summary(plan))
+        title, summary = _review_check(plan)
+        app.check_run(repo, pr["head"], REVIEW_CHECK, "success" if title.startswith("Approved") else "neutral",
+                      title, summary)
     except github.Leak:
         raise
     except github.GitHubError as e:                       # the PR stands; the check is said to be missing
@@ -241,8 +269,10 @@ def _message(plan: dict) -> str:
 
 
 def _title(plan: dict) -> str:
-    return f"Fix: {plan['item']['suite']} - {_first_sentence(plan['result'].get('summary', ''), 80)} " \
-           f"(item {plan['item']['id']})"
+    """From the item, not the agent's sentence (199): `Fix: damage - item 8 (fix_code, since 5e41d7d)`."""
+    first = next((((t.get("first_bad") or {}).get("commit")) for t in plan["triage"] if t.get("first_bad")), None)
+    return f"Fix: {plan['item']['suite']} - item {plan['item']['id']} ({plan['fix']['kind']}" \
+           + (f", since {first[:7]}" if first else "") + ")"
 
 
 def _body(plan: dict, branch: str, head_now: str, closes: bool) -> str:
@@ -288,7 +318,7 @@ def _body(plan: dict, branch: str, head_now: str, closes: bool) -> str:
     out += [f"- request {t['id']}: {t['status']}, suites {', '.join(json.loads(t['suites'])) or 'all'}"
             + (f", run `{t['run']}`" if t["run"] else "") + (" - cited in its result" if t["id"] in named else "")
             for t in plan["tests"]] or ["- none"]
-    out += ["", "### Review", "_None yet - an independent review by another model comes with the next release._"]
+    out += ["", "### Review"] + _review_section(plan)
     out += ["", "### Running CI",
             f"CI does not run on `{branch}` by itself (an agent's code never runs on the self-hosted runners "
             f"unread). Once you have read it: **Actions → tests → Run workflow**, branch `{branch}`."]
@@ -296,11 +326,62 @@ def _body(plan: dict, branch: str, head_now: str, closes: bool) -> str:
         out += ["", f"**The base has moved on:** `{fix['branch']}` is at `{head_now[:7]}`; this fix was made and "
                     f"gated at `{fix['commit_sha'][:7]}`, and is not rebased (192). GitHub shows any conflict; "
                     "`/fix` on the issue makes a fresh attempt at the new head."]
-    out += ["", "---", f"*Fix #{fix['id']}, lease {fix['lease_id']}, patch `{plan['patch']['hash']}`. Built by the "
+    out += ["", "---", f"*Fix {fix['id']}, lease {fix['lease_id']}, patch `{plan['patch']['hash']}`. Built by the "
             "devulTest coordinator. Mark it ready for review and merge it to accept the fix, or close it to decline.*"]
     if closes and item.get("issue_number"):
         out += ["", f"Closes #{item['issue_number']}"]
     return "\n".join(out)
+
+
+def _review_section(plan: dict) -> list[str]:
+    """The review (194-197): its verdict, each concern as a box the developer ticks when it was right,
+    what it checked, and its probe - collapsed - with the probe's runs over the fix and over the commit."""
+    d, r = issues._safe, plan["review"]
+    if r is None or r["state"] != "done":
+        why = (r or {}).get("reason") or "none was run"
+        return [f"_No review: {d(why)}._"]
+    res = json.loads(r["result"])
+    out = [f"**{res['verdict']}** by {r['profile']} ({r['model']}, {r['harness']}), {res.get('confidence')} confidence "
+           f"- review {r['id']}", "", "> " + "\n> ".join(d(res["summary"]).splitlines())]
+    if res.get("concerns"):
+        out += ["", "**Concerns** - tick each one that turned out right; it is how reviewers are measured:"]
+        for i, c in enumerate(res["concerns"]):
+            where = f" `{d(c['path'])}" + (f":{c['line']}" if c.get("line") else "") + "`" if c.get("path") else ""
+            ev = "; ".join(f"{e['kind']} {d(str(e['ref']))}" for e in c.get("evidence", []))
+            out.append(f"- [ ] **{c['severity']}** {c['kind']}{where}: {d(c['what'])}"
+                       + (f" _(evidence: {ev})_" if ev else "") + f" <!-- concern:{r['id']}:{i} -->")
+    if res.get("checked"):
+        out += ["", "**What it checked:** " + "; ".join(d(x) for x in res["checked"][:20])]
+    if plan["probe_runs"]:
+        out += ["", "**Its runs:**"] + [
+            f"- request {q['id']}: {q['status']}, over {'the commit, without the fix' if q['kind'] == 'test-commit' else 'the fix'}"
+            f", suites {', '.join(json.loads(q['suites'])) or 'all'}" + (f", run `{q['run']}`" if q["run"] else "")
+            for q in plan["probe_runs"]]
+    if plan["probe"]:
+        diff = []
+        for c in plan["probe"]:
+            try:
+                new = c.data.decode("utf-8") if c.data is not None else ""
+            except UnicodeDecodeError:
+                diff.append(f"{c.kind} {c.path}: binary")
+                continue
+            diff += [l.rstrip("\n") for l in difflib.unified_diff(
+                plan["old"].get(c.path, "").splitlines(True), new.splitlines(True), f"a/{c.path}", f"b/{c.path}")]
+        text = "\n".join(diff[:300]).replace("```", "``\u200b`")
+        out += ["", "<details><summary>The probe the reviewer ran - never committed</summary>", "", "```diff", text,
+                "```", "", "</details>"]
+    return out
+
+
+def _review_check(plan: dict) -> tuple[str, str]:
+    r, d = plan["review"], issues._safe
+    if r is None or r["state"] != "done":
+        return "No review", f"No review: {d((r or {}).get('reason') or 'none was run')}. The PR opened without one (193)."
+    res = json.loads(r["result"])
+    worst = sorted({c["severity"] for c in res.get("concerns", [])}, key=["blocking", "major", "minor"].index)
+    title = ("Approved" if res["verdict"] == "approve" else f"Concerns ({len(res.get('concerns', []))}"
+             + (f", worst {worst[0]}" if worst else "") + ")") + f" by {r['model']}"
+    return title, f"{d(res['summary'])}\n\nA review is a model's opinion and never blocks a merge (194); the PR's body has its concerns."
 
 
 def _check_title(gate: dict) -> str:
@@ -335,6 +416,14 @@ def _checkout(settings: Settings, project):
     from . import runs
     with runs.GIT_LOCK:
         return runs.ensure_checkout(settings, project, io.StringIO())
+
+
+def _old(settings: Settings, project, sha: str, path: str) -> str:
+    import io
+    from . import runs
+    with runs.GIT_LOCK:
+        checkout = runs.ensure_checkout(settings, project, io.StringIO())
+        return runs._git(project, ["show", f"{sha}:{path}"], checkout, io.StringIO(), check=False)
 
 
 def _clearing_run(settings: Settings, item_id: int) -> str | None:

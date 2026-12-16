@@ -160,6 +160,13 @@ def work_item(i: dict) -> str:
                        + (", other values moved" if g.get("neutral") else ""))
         if f["reason"] and f["why"] != "-":
             out.append(f"    {f['reason']}")
+    for rv in i.get("reviews", []):
+        out.append(f"  review #{rv['review']} of fix #{rv['fix']} - {rv['verdict'] or rv['state']}"
+                   + (f" by {rv['profile']} ({rv['model']}), lease {rv['lease']}" if rv["lease"] else "")
+                   + (f", {rv['concerns']} concern(s)" if rv["concerns"] else "") + (", probe" if rv["probe"] else "")
+                   + (f", ticked {rv['ticks']}" if rv["ticks"] else "")
+                   + (f", scored {rv['outcome']:g}" if rv["outcome"] is not None else "")
+                   + (f" - {rv['reason']}" if rv["reason"] else ""))
     if i.get("fix_wanted"):
         w = i["fix_wanted"]
         out.append(f"  fix wanted by {w['by']}" + (f", writer {w['profile']}" if w.get("profile") else "") + f", {w['at']}")
@@ -170,14 +177,18 @@ def work_item(i: dict) -> str:
     return "\n".join(out)
 
 
-def fixes(records: dict, eligible: list[str], why_not: list[str], latest: list[dict]) -> str:
-    """Each writer's record (185), who may write now, and the latest fix passes."""
-    out = ["writers (profile, model, harness): outcomes, mean score, mean cost"]
-    for (profile, model, harness), r in sorted(records.items()):
-        cost = f"${r['cost']:.2f}" if r["cost"] is not None else "-"
-        out.append(f"  {profile:<16} {model:<8} {harness:<12} {r['n']:>3}  {r['mean']:.2f}  {cost}")
-    if not records:
-        out.append("  none yet")
+def fixes(records: dict, eligible: list[str], why_not: list[str], latest: list[dict],
+          reviewers: dict | None = None) -> str:
+    """Each writer's record (185) and reviewer's (197), who may write now, and the latest fix passes."""
+    out = []
+    for title, recs in (("writers", records), ("reviewers", reviewers or {})):
+        out.append(f"{title} (profile, model, harness): " + ("outcomes" if title == "writers" else "scored reviews")
+                   + ", mean score, mean cost")
+        for (profile, model, harness), r in sorted(recs.items()):
+            cost = f"${r['cost']:.2f}" if r["cost"] is not None else "-"
+            out.append(f"  {profile:<16} {model:<8} {harness:<12} {r['n']:>3}  {r['mean']:.2f}  {cost}")
+        if not recs:
+            out.append("  none yet")
     out.append("may fix now: " + (", ".join(eligible) or "none"))
     out += [f"  not: {w}" for w in why_not]
     out.append("latest fixes:")

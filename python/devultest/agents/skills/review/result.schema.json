@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "review result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "concerns", "checked", "confidence"],
+  "properties": {
+    "verdict": {"enum": ["approve", "concerns"]},
+    "summary": {"type": "string", "minLength": 20, "maxLength": 2000},
+    "concerns": {
+      "type": "array", "maxItems": 20,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["severity", "kind", "what", "evidence"],
+        "properties": {
+          "severity": {"enum": ["blocking", "major", "minor"]},
+          "kind": {"enum": ["correctness", "side_effect", "weakens_test", "scope", "other"]},
+          "path": {"type": "string", "minLength": 1, "maxLength": 400},
+          "line": {"type": "integer", "minimum": 1},
+          "what": {"type": "string", "minLength": 10, "maxLength": 1000},
+          "evidence": {
+            "type": "array", "minItems": 1, "maxItems": 10,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["kind", "ref"],
+              "properties": {
+                "kind": {"enum": ["request", "run", "file"]},
+                "ref": {"type": ["string", "integer"], "minLength": 1,
+                        "description": "A test_patch request id of this lease, a run id, or path:line."},
+                "shows": {"type": "string", "maxLength": 500}
+              }
+            }
+          }
+        }
+      }
+    },
+    "checked": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "confidence": {"enum": ["low", "medium", "high"]},
+    "open_questions": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1}}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"verdict": {"const": "concerns"}}, "required": ["verdict"]},
+      "then": {"properties": {"concerns": {"minItems": 1}}}
+    }
+  ]
+}

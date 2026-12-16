@@ -191,6 +191,17 @@ SCHEMA = [
     ALTER TABLE prs ADD COLUMN check_run INTEGER;
     ALTER TABLE prs ADD COLUMN cleared_said INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    ALTER TABLE leases ADD COLUMN base_patch_id INTEGER REFERENCES patches(id);
+    CREATE TABLE reviews (
+        id INTEGER PRIMARY KEY, fix_id INTEGER NOT NULL REFERENCES fixes(id), item_id INTEGER NOT NULL REFERENCES items(id),
+        lease_id INTEGER REFERENCES leases(id), profile TEXT, model TEXT, harness TEXT, state TEXT NOT NULL,
+        result TEXT, skill_version TEXT, probe_patch_id INTEGER REFERENCES patches(id), ticks TEXT,
+        outcome REAL, reason TEXT, created TEXT NOT NULL, updated TEXT NOT NULL);
+    CREATE INDEX reviews_by_fix ON reviews (fix_id, id);
+    CREATE INDEX reviews_by_reviewer ON reviews (profile, model, harness);
+    CREATE UNIQUE INDEX reviews_one_live ON reviews (fix_id) WHERE state = 'reviewing';
+    """,
 ]
 
 

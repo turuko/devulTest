@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial, fixes, fixprs
+from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial, fixes, fixprs, reviews
 from .settings import Settings
 
 
@@ -90,7 +90,7 @@ def main(args, settings: Settings) -> int:
                 candidates, why_not = fixes.eligible(db, settings)
                 print(readout.fixes(fixes.records(db), [p.name for p in candidates], why_not,
                                     [dict(r) for r in db.execute("SELECT * FROM fixes ORDER BY id DESC LIMIT ?",
-                                                                 (args.limit,))]))
+                                                                 (args.limit,))], reviews.records(db)))
             case "queue":
                 for row in runs.recent(db, args.limit):
                     what = row["run"] or row["reason"] or ""

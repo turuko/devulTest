@@ -29,6 +29,7 @@ MAX_DEPTH = 48
 MAX_ENTRIES = 200_000            # what one walk looks at before it gives up
 TESTS_PER_LEASE = 3              # unless the lease's skill has its own (186)
 SCOPES = ("fix_code", "fix_test")
+REVIEW = "review"                # a reviewer's probe: the suites folder only, never the fix's own files (195)
 STRIPPED = (".claude", ".mcp.json")         # what the repository carries that may run: never in a worktree
 ALWAYS = (".github", "addons/devultest", "devultest.toml", *STRIPPED)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -51,16 +52,27 @@ def protected(project, checkout: Path, sha: str) -> list[str]:
     return ([str(baselines).strip("/")] if baselines else []) + list(ALWAYS)
 
 
-def rules(project, checkout: Path, sha: str, scope: str | None) -> tuple[list[str], str | None]:
+def rules(project, checkout: Path, sha: str, scope: str | None,
+          base: list[Change] | None = None) -> tuple[list[str], str | None]:
     """What a lease's patch may not touch, and the one folder it must stay inside, if any (176): a
-    code fix never the suites folder, a test fix only it - on top of the protected paths."""
+    code fix never the suites folder, a test fix only it - on top of the protected paths. A
+    reviewer's probe (195) only the suites folder, and never a path the fix's patch (`base`) changed."""
     guarded = protected(project, checkout, sha)
-    if scope not in SCOPES:
+    if scope not in SCOPES and scope != REVIEW:
         return guarded, None
     suites = str(_paths(project, checkout, sha).get("suites") or "").strip("/")
     if not suites:
         raise Refused(f"{sha[:7]}'s devultest.toml names no [paths] suites - a fix's scope cannot be told")
+    if scope == REVIEW:
+        return guarded + sorted({c.path for c in base or []}), suites
     return (guarded + [suites], None) if scope == "fix_code" else (guarded, suites)
+
+
+def for_lease(db, project, checkout: Path, lease) -> tuple[list[str], str | None, list[Change] | None]:
+    """A lease's rules and the patch its worktree began with (a reviewer's: the fix's), if any."""
+    base = load(db, lease["base_patch_id"])[1] if lease["base_patch_id"] else None
+    guarded, inside = rules(project, checkout, lease["commit_sha"], lease["scope"], base)
+    return guarded, inside, base
 
 
 def outside(checkout: Path, sha: str, inside: str) -> list[str]:
@@ -76,10 +88,12 @@ def outside(checkout: Path, sha: str, inside: str) -> list[str]:
     return out
 
 
-def capture(checkout: Path, sha: str, worktree: Path, guarded: list[str], inside: str | None = None) -> list[Change]:
-    """Every difference between the worktree and the commit. Refused - with the reason, for the
-    agent - for a link or anything not a file, a protected path, a path outside `inside` when it is
-    given, or past the limits."""
+def capture(checkout: Path, sha: str, worktree: Path, guarded: list[str], inside: str | None = None,
+            base: list[Change] | None = None) -> list[Change]:
+    """Every difference between the worktree and the commit - less what `base` (the patch the
+    worktree began with) already holds, unchanged. Refused - with the reason, for the agent - for a
+    link or anything not a file, a protected path, a path outside `inside` when it is given, a path
+    of `base` changed again, or past the limits."""
     with runs.GIT_LOCK:
         listing = _listing(checkout, sha)
     algo = "sha256" if any(len(oid) == 64 for _, oid, _ in listing.values()) else "sha1"
@@ -142,6 +156,12 @@ def capture(checkout: Path, sha: str, worktree: Path, guarded: list[str], inside
             changes.append(Change(path, "deleted", None, None))
     if len(changes) > MAX_FILES:
         raise Refused(f"the patch is past its limits ({MAX_FILES} files, {MAX_BYTES} bytes)")
+    if base:                                  # what the worktree began with is not this lease's change
+        undone = sorted({c.path for c in base} - {c.path for c in changes})
+        if undone:
+            raise Refused(f"the fix's own changes were undone: {', '.join(undone[:5])} - a probe adds beside the fix")
+        held = {(c.path, c.mode, c.data) for c in base}
+        changes = [c for c in changes if (c.path, c.mode, c.data) not in held]
     hit = sorted({c.path for c in changes for p in guarded if c.path == p or c.path.startswith(p + "/")})
     if hit:
         raise Refused(f"the patch touches protected paths: {', '.join(hit[:5])}")
@@ -216,10 +236,13 @@ def apply(tree: Path, changes: list[Change]) -> None:
             f.write(c.data)
 
 
-def test(db, settings, leases: Path, token_name: str, suites: list[str], params: list[str]) -> dict:
+def test(db, settings, leases: Path, token_name: str, suites: list[str], params: list[str],
+         over: str = "fix") -> dict:
     """test_patch (139, 154): the calling lease's worktree as it is now, taken as a patch and run
     over its commit in the run sandbox - the same queue as start_run, kept as source `patch`, never
-    history's. Only a lease whose work edits; three a lease."""
+    history's. Only a lease whose work edits; three a lease unless its skill says otherwise. A
+    reviewer's (195): its probe over the fix (`over` fix - commit, fix, probe) or over the commit
+    alone (`over` commit - commit and probe), to show the probe tells fixed from broken."""
     lease = db.execute("SELECT * FROM leases WHERE token_name = ? AND status IN ('starting', 'running')",
                        (token_name,)).fetchone()
     if lease is None:
@@ -235,11 +258,18 @@ def test(db, settings, leases: Path, token_name: str, suites: list[str], params:
         raise Refused(f"this coordinator no longer runs '{lease['project']}'")
     with runs.GIT_LOCK:
         checkout = runs.ensure_checkout(settings, project, io.StringIO())
-    guarded, inside = rules(project, checkout, lease["commit_sha"], lease["scope"])
-    changes = capture(checkout, lease["commit_sha"], leases / str(lease["id"]) / "worktree", guarded, inside)
+    if over not in ("fix", "commit"):
+        raise Refused("over is 'fix' or 'commit'")
+    guarded, inside, base = for_lease(db, project, checkout, lease)
+    changes = capture(checkout, lease["commit_sha"], leases / str(lease["id"]) / "worktree", guarded, inside, base)
+    if base is not None and over == "fix":
+        changes = base + changes              # the fix, then the probe beside it - never on its paths
+    elif base is None and over == "commit":
+        raise Refused("over 'commit' is for a reviewer's probe - this lease began from no fix")
     if not changes:
         raise Refused(f"the worktree is unchanged from {lease['commit_sha'][:7]} - nothing to test")
-    found = save(db, lease["id"], lease["project"], lease["commit_sha"], "test", changes)
+    found = save(db, lease["id"], lease["project"], lease["commit_sha"],
+                 "test-commit" if over == "commit" and base is not None else "test", changes)
     asked = runs.request(db, settings, lease["project"], lease["commit_sha"], suites, params, token_name,
                          patch_id=found["patch"], lease_id=lease["id"])
     return {**asked, **found, "runs_left": allowed - used - 1}

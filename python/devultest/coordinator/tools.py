@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.concurrency import run_in_threadpool
 
 from ..errors import Refused
-from . import lessons, notes, queries, runs, skills, stats, store, verdicts, work, agents, patch, fixes
+from . import lessons, notes, queries, runs, skills, stats, store, verdicts, work, agents, patch, fixes, reviews
 from .settings import Settings
 
 Params = dict[str, str | int | float | bool]
@@ -199,9 +199,9 @@ def register(server: MCPServer, settings: Settings) -> None:
             found = skills.problems(db, row["project"], loaded, result,
                                     lambda ref: runs.commit_exists(settings, row["project"], ref))
             lease = db.execute("SELECT id, model, harness, auth, pass FROM leases WHERE token_name = ?", (me,)).fetchone()
-            if lease is not None and (lease["pass"] == "fix") != (skill == fixes.SKILL):
-                raise Refused(f"this lease is a {lease['pass']} pass - it submits "
-                              f"{'fix' if lease['pass'] == 'fix' else 'triage'}, not {skill}")
+            own = {"fix": fixes.SKILL, "review": reviews.SKILL}.get(lease["pass"], "triage") if lease is not None else None
+            if lease is not None and lease["pass"] != "trial" and skill != own:
+                raise Refused(f"this lease is a {lease['pass']} pass - it submits {own}, not {skill}")
             who = ((lease["model"], f"{lease['harness']} ({lease['auth']})") if lease is not None
                    else (model, harness))      # the coordinator knows what it started - self-reports aside
             if found:                          # kept apart: this transaction is rolled back with the refusal
@@ -212,6 +212,8 @@ def register(server: MCPServer, settings: Settings) -> None:
                 raise Refused("the result does not fit - " + "; ".join(found))
             if skill == fixes.SKILL:
                 return fixes.submit(db, item, me, loaded["version"], result)
+            if skill == reviews.SKILL:
+                return reviews.submit(db, item, me, loaded["version"], result)
             return work.submit(db, item, me, skill, loaded["version"], result, *who)
         return await call("work", ask)
 
@@ -282,11 +284,25 @@ def register(server: MCPServer, settings: Settings) -> None:
             await asyncio.sleep(2)
 
     @server.tool()
-    async def test_patch(suites: list[str] | None = None, params: list[str] | None = None) -> Answer:
+    async def test_patch(suites: list[str] | None = None, params: list[str] | None = None,
+                         over: str = "fix") -> Answer:
         """For an agent whose work edits: your worktree's changes, taken now as a patch, run over
         your item's commit in the sandbox - the same suites and params as start_run. Returns the
         request id, the patch's hash and what it changes; ask run_status (with `wait`). Refused, with
-        the reason, for a link, a protected path (baselines, .github, the kit, devultest.toml) or
-        past 200 files and 1 MB. Three a lease."""
+        the reason, for a link, a protected path (baselines, .github, the kit, devultest.toml), a path
+        outside your scope, or past 200 files and 1 MB. Your prompt says how many a lease. A reviewer:
+        `over` "fix" runs your probe with the fix, "commit" without it."""
         return await call("run", lambda db, me: patch.test(db, settings, agents.lease_root(settings), me,
-                                                            suites or [], params or []))
+                                                            suites or [], params or [], over))
+
+    @server.tool()
+    async def get_fix(fix: int) -> Answer:
+        """A fix pass on a work item: its diff against its commit, the gate's report, the writer's
+        result (files and reasons, risks, what it could not change) and the item's triage."""
+        def ask(db: sqlite3.Connection, me: str) -> dict:
+            row = db.execute("SELECT item_id FROM fixes WHERE id = ?", (fix,)).fetchone()
+            if row is None:
+                raise Refused(f"no fix #{fix}")
+            bound_to(row["item_id"])
+            return reviews.fix_view(db, settings, fix)
+        return await call("read", ask)

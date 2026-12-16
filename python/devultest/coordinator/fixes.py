@@ -297,6 +297,8 @@ def launch(settings: Settings, item_id: int, profile: Profile, started_by: str, 
         with runs.GIT_LOCK:
             checkout = runs.ensure_checkout(settings, project, io.StringIO())
         guarded, inside = patch.rules(project, checkout, ref["commit_sha"], kind)
+        from . import reviews
+        earlier = reviews.concerns_for(db, item_id)        
     tests = limits.test_runs or patch.TESTS_PER_LEASE
     may = (f"only {inside}/ - the tests" if inside else
            f"the project's code and data - never {guarded[-1]}/, the tests")
@@ -308,6 +310,10 @@ def launch(settings: Settings, item_id: int, profile: Profile, started_by: str, 
              f"- test_patch runs your worktree in the coordinator's sandbox - {tests} runs this lease. What your "
              "worktree holds when you stop is your final patch: the coordinator runs it over the default set as the "
              "gate, and a developer reads every line."]
+    if earlier:                                       # what reviews of earlier fixes on this item found (198)
+        brief += ["- Earlier fixes of this item were reviewed. What the reviewers raised, and whether the developer "
+                  "marked it right - weigh it, and say in your result how you answered it:"] + \
+                 [f"  - {line}" for line in earlier[:20]]
     try:
         agents._prepare(settings, lease_id, item, writer, ref["commit_sha"], token, "fix", skill_name=SKILL,
                         scope=kind, brief=brief, test_runs=tests)

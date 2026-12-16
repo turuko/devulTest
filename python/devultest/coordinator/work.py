@@ -320,6 +320,13 @@ def show(db: sqlite3.Connection, item_id: int, blind: notes.Blind | None = None)
                  "reason": f["reason"], "result": json.loads(f["result"]) if f["result"] else None,
                  "gate": json.loads(f["gate"]) if f["gate"] else None, "created": f["created"]}
                 for f in db.execute("SELECT * FROM fixes WHERE item_id = ? ORDER BY id", (item_id,))],
+            "reviews": [] if blind is not None else [
+                {"review": r["id"], "fix": r["fix_id"], "state": r["state"], "profile": r["profile"], "model": r["model"],
+                 "lease": r["lease_id"], "verdict": json.loads(r["result"])["verdict"] if r["result"] else None,
+                 "concerns": len(json.loads(r["result"]).get("concerns", [])) if r["result"] else 0,
+                 "probe": r["probe_patch_id"] is not None, "ticks": json.loads(r["ticks"]) if r["ticks"] else None,
+                 "outcome": r["outcome"], "reason": r["reason"]}
+                for r in db.execute("SELECT * FROM reviews WHERE item_id = ? ORDER BY id", (item_id,))],
             "fix_wanted": json.loads(item["fix_wanted"]) if item["fix_wanted"] and blind is None else None,
             "prs": [] if blind is not None else [
                 {"kind": r["kind"], "state": r["state"], "url": r["url"], "number": r["number"], "branch": r["branch"],

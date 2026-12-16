@@ -356,15 +356,17 @@ def refresh(settings: Settings, row_id: int) -> None:
             work._event(db, row["item_id"], now, "pr merged", "coordinator", detail=f"{row['kind']}: {row['url']}")
             if work._get(db, row["item_id"])["status"] != "closed":
                 work.close(db, row["item_id"], "github", f"{row['kind']} accepted in {row['url']}")
-            fixprs.outcome(db, row, merged=True)
+            fixprs.outcome(db, row, merged=True, body=pr.get("body") or "")
         elif pr.get("state") == "closed" and not pr.get("merged") and state == "open":
             state = "closed"
-            fixprs.outcome(db, row, merged=False)
+            fixprs.outcome(db, row, merged=False, body=pr.get("body") or "")
             work._event(db, row["item_id"], now, "pr closed", "coordinator",
                         detail=f"{row['url']} closed without merging - the item stays as it is")
         elif pr.get("state") == "open" and state == "closed":
             state = "open"
             work._event(db, row["item_id"], now, "pr reopened", "coordinator", detail=row["url"])
+        if state == "open":
+            fixprs.ticks(db, row, pr.get("body") or "")
         db.execute("UPDATE prs SET state = ?, human = ?, head_sha = coalesce(?, head_sha), updated = ? WHERE id = ?",
                    (state, human, head, now, row_id))
 
