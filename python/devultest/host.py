@@ -6,17 +6,21 @@ the machine to a network (Tailscale), Godot and the harness CLIs are only checke
 runs the command printed. A secret's value is never printed, logged or put on a command line."""
 from __future__ import annotations
 
+import base64
 import difflib
 import getpass
 import grp
+import hashlib
 import json
 import os
+import platform
 import pwd
 import re
 import shutil
 import sqlite3
 import stat
 import subprocess
+import tarfile
 import time
 import tomllib
 import urllib.request
@@ -44,6 +48,11 @@ PROVIDER_KEYS = {"anthropic": PROXY_KEYS[0], "openai": OPENAI_KEY}
 PINS = {"claude-code": ("2.1.345", "@anthropic-ai/claude-code"),   # each harness CLI this release is proven with (221)
         "codex": ("0.178.0", "@openai/codex")}
 HARNESS_HOME = "/opt/devultest/harnesses"       # a pinned CLI per version, beside the others; `current` the one used
+DOWNLOADS = {"codex": {                         # its static Linux build, as npm's own registry serves it - no Node needed
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.178.0-linux-x64.tgz",
+    "sha512": "sha512-B/+rnXGqC65TJO29PE38R2W/q+fdUe3l/+EMtStML5l2+0RHWO++8U2nOYMz26CYIeXO4b/m6eQluGbi9Upb+g==",
+    "machines": ("x86_64", "amd64"),
+    "binary": "package/vendor/x86_64-unknown-linux-musl/bin/codex"}}
 UPSTREAMS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
 MODELS = """import json, sys, urllib.request
 provider, key_file, upstream = sys.argv[1:4]
@@ -152,6 +161,11 @@ class System:
 
     def confirm(self, prompt: str) -> bool:
         return input(prompt + " [y/N] ").strip().lower() in ("y", "yes")
+
+    def fetch(self, url: str, dest: Path) -> None:
+        """A download, streamed to a file - checked by the caller before anything is made of it."""
+        with urllib.request.urlopen(url, timeout=120) as answer, dest.open("wb") as out:
+            shutil.copyfileobj(answer, out, 1 << 20)
 
     def health(self, url: str) -> dict | None:
         try:
@@ -537,7 +551,7 @@ class Host:
                 out.append(Item("tools", harness, got, "", info=True))
             elif harness == "codex":
                 out.append(Item("tools", f"{harness} at {binary}", got or "not found", f"{pin}, as this release pins it",
-                                lambda pin=pin, package=package: self._install_harness("codex", pin, package)))
+                                lambda: self._install_harness("codex")))
             else:
                 out.append(Item("tools", f"{harness} at {binary}", got or "not found", f"{pin}, as this release pins it",
                                 manual=f"npm install -g {package}@{pin}  (then the sandbox checks and trial again)"))
@@ -557,14 +571,39 @@ class Host:
         found = re.search(r"\d+\.\d+\.\d+[\w.-]*", said.stdout or "") if said.returncode == 0 else None
         return found.group(0) if found else ""
 
-    def _install_harness(self, harness: str, version: str, package: str) -> None:
-        """A pinned CLI into its own folder, then `current` pointed at it in one step (221)."""
+    def _install_harness(self, harness: str) -> None:
+        """A pinned CLI into its own folder, then `current` pointed at it in one step (221): its
+        package downloaded, its sha512 checked against the one this release pins before anything is
+        unpacked, unpacked with the safe filter (no links out, no devices, no setuid) beside the
+        others, and only then moved into place."""
+        version, pin = PINS[harness][0], DOWNLOADS[harness]
+        if platform.machine().lower() not in pin["machines"]:
+            raise Refused(f"{harness} is pinned for {', '.join(pin['machines'])} - this machine is {platform.machine()}")
         home = self.layout.at(HARNESS_HOME) / harness
         target = home / version
         home.mkdir(parents=True, exist_ok=True)
-        if not (target / "node_modules" / ".bin").is_dir():
-            self.system.run(["npm", "install", "--prefix", str(target), "--no-audit", "--no-fund", "--omit=dev",
-                             f"{package}@{version}"])
+        if not (target / pin["binary"]).is_file():
+            archive, part = home / f".{version}.tgz", home / f".{version}.part"
+            shutil.rmtree(part, ignore_errors=True)
+            try:
+                self.system.fetch(pin["url"], archive)
+                digest = hashlib.sha512()
+                with archive.open("rb") as f:
+                    for block in iter(lambda: f.read(1 << 20), b""):
+                        digest.update(block)
+                got = "sha512-" + base64.b64encode(digest.digest()).decode()
+                if got != pin["sha512"]:
+                    raise Refused(f"{pin['url']} does not match the sha512 this release pins - nothing installed")
+                part.mkdir()
+                with tarfile.open(archive, "r:gz") as tar:
+                    tar.extractall(part, filter="data")
+                if not (part / pin["binary"]).is_file():
+                    raise Refused(f"{pin['url']} holds no {pin['binary']} - nothing installed")
+                shutil.rmtree(target, ignore_errors=True)
+                os.replace(part, target)
+            finally:
+                archive.unlink(missing_ok=True)
+                shutil.rmtree(part, ignore_errors=True)
         tmp = home / ".current"
         if tmp.is_symlink() or tmp.exists():
             tmp.unlink()
@@ -922,8 +961,9 @@ class Host:
             if harness_name != "codex":
                 raise Refused(f"{harness_name} at {binary} is {got or 'not installed'} - install {pin} first: "
                               f"npm install -g {package}@{pin}")
-            self.out(f"installing {harness_name} {pin} into {L.real(L.at(HARNESS_HOME))}/{harness_name}/{pin} ...")
-            self._install_harness(harness_name, pin, package)
+            self.out(f"installing {harness_name} {pin} into {L.real(L.at(HARNESS_HOME))}/{harness_name}/{pin} - its pinned "
+                     "package, checked by sha512 ...")
+            self._install_harness(harness_name)
             if self._version(binary) != pin:
                 raise Refused(f"{harness_name} at {binary} still does not say {pin} - nothing else changed")
         key = L.at(PROVIDER_KEYS[harness.provider])

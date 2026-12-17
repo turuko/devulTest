@@ -15,7 +15,7 @@ import re
 
 DEFAULT_PATH = Path("/etc/devultest/coordinator.toml")
 PROFILES_D = "profiles.d"           # beside the config: a file per added agent (208, 220)
-CODEX = "/opt/devultest/harnesses/codex/current/node_modules/.bin/codex"
+CODEX = "/opt/devultest/harnesses/codex/current/package/vendor/x86_64-unknown-linux-musl/bin/codex"
 HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$")
 
 
