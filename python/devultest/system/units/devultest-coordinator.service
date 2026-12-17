@@ -1,0 +1,20 @@
+[Unit]
+Description=devulTest coordinator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=devul
+Group=devul
+ExecStart=/opt/devultest/venv/bin/devultest serve --config /etc/devultest/coordinator.toml
+Restart=on-failure
+RestartSec=5
+# It writes its own folder and nothing else of the system.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/devultest
+
+[Install]
+WantedBy=multi-user.target

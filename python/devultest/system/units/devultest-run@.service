@@ -1,0 +1,41 @@
+[Unit]
+Description=devulTest run, box %i
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=devul-run-%i
+SupplementaryGroups=devul-run
+UMask=0007
+WorkingDirectory=/var/lib/devultest/runbox/%i
+ExecStart=/opt/devultest/venv/bin/python -I -m devultest.coordinator.run_exec /var/lib/devultest/runbox/%i
+ExecStopPost=+/usr/bin/chown -R --no-dereference devul:devul-run /var/lib/devultest/runbox/%i
+RuntimeMaxSec=1800
+CPUQuota=100%
+MemoryMax=3G
+TasksMax=256
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+TemporaryFileSystem=/var/lib/devultest:ro
+BindPaths=/var/lib/devultest/runbox/%i
+ReadWritePaths=/var/lib/devultest/runbox/%i
+ReadOnlyPaths=/var/lib/devultest/runbox/%i/private
+InaccessiblePaths=/etc/devultest -/run/tailscale -/var/run/tailscale

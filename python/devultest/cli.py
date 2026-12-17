@@ -210,6 +210,25 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--limit", type=int, default=20)
     p.set_defaults(handler=_fleet)
 
+    p = commands.add_parser("host", help="the coordinator's machine, as root: check, install, upgrade (207)")
+    p.add_argument("--config", type=Path,
+                   help="the coordinator's config (default /etc/devultest/coordinator.toml)")
+    hosts = p.add_subparsers(dest="host_command", required=True, metavar="command")
+    hosts.add_parser("check", help="how this machine differs from what this release expects - changes nothing")
+    q = hosts.add_parser("install", help="make the machine as this release expects, after showing what changes")
+    q.add_argument("--yes", action="store_true", help="without asking")
+    for name, text in (("upgrade", "to a release: fetch its tag, build it beside this one, switch to it"),
+                       ("switch", "to the version this command is, from the one running - upgrade's last step")):
+        q = hosts.add_parser(name, help=text)
+        if name == "upgrade":
+            q.add_argument("tag", help="vX.Y.Z")
+        else:
+            q.add_argument("--to", required=True, help="X.Y.Z - this command's own version")
+        q.add_argument("--wait", type=int, default=15, help="minutes to wait for running leases and runs (15)")
+        q.add_argument("--stop", action="store_true", help="stop running agents rather than wait for them")
+        q.add_argument("--yes", action="store_true", help="without asking")
+    p.set_defaults(handler=_host)
+
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
@@ -392,6 +411,11 @@ def _history(args) -> int:
 def _fleet(args) -> int:
     from .coordinator import admin, settings
     return admin.main(args, settings.load(args.config or settings.DEFAULT_PATH))
+
+
+def _host(args) -> int:
+    from . import host
+    return host.main(args)
 
 
 def _check(args) -> int:

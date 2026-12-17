@@ -22,4 +22,4 @@ version = { attr = "devultest.__version__" }
 where = ["python"]
 
 [tool.setuptools.package-data]
-devultest = ["agents/**/*"]
+devultest = ["agents/**/*", "system/**/*"]

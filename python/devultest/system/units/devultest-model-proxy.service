@@ -1,0 +1,25 @@
+[Unit]
+Description=devulTest model proxy - puts the model key on agents' requests
+After=network-online.target devultest-coordinator.service
+Wants=network-online.target
+
+[Service]
+User=devul-proxy
+Group=devul-proxy
+ExecStart=/opt/devultest/venv/bin/devultest model-proxy --port 8890 --api-key-file "/etc/devultest/anthropic-api-key" --oauth-token-file "/etc/devultest/claude-oauth-token"
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
