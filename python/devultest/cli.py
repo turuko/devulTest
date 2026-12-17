@@ -95,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--coordinator", default="http://127.0.0.1:8765", help="asked whether a token is a live lease")
     p.add_argument("--api-key-file", type=Path, help="the API key - readable by this service's user alone")
     p.add_argument("--oauth-token-file", type=Path, help="the subscription token, when it is injected too")
+    p.add_argument("--openai-key-file", type=Path, help="an OpenAI API key - with it, /openai/ is served (211)")
+    p.add_argument("--openai-upstream", default="https://api.openai.com", help="OpenAI's API")
     p.set_defaults(handler=_model_proxy)
 
     p = commands.add_parser("push", help="send a run to the coordinator")
@@ -370,7 +372,8 @@ def _model_proxy(args) -> int:
     from .coordinator import model_proxy
     if args.api_key_file is None and args.oauth_token_file is None:
         raise SetupError("give the proxy a credential: --api-key-file and/or --oauth-token-file")
-    model_proxy.Proxy(args.port, args.upstream, args.coordinator, args.api_key_file, args.oauth_token_file).serve()
+    model_proxy.Proxy(args.port, args.upstream, args.coordinator, args.api_key_file, args.oauth_token_file,
+                      args.openai_key_file, args.openai_upstream).serve()
     return EXIT_CLEAN
 
 

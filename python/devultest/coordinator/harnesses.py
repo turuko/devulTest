@@ -41,6 +41,7 @@ class Outcome:
 class Harness(Protocol):
     name: str
     family: str                         # the model family it runs - what agreement is measured across
+    provider: str                       # whose API it calls - the model proxy's route for it (211)
     folders: tuple[str, ...]            # its own folders in the lease: made writable, removed after
     transcript: str                     # a glob under the lease folder: the newest match is kept
 
@@ -58,6 +59,7 @@ class Harness(Protocol):
 class ClaudeCode:
     name: str = "claude-code"
     family: str = "anthropic"
+    provider: str = "anthropic"
     folders: tuple[str, ...] = ("claude", "home")
     transcript: str = "claude/projects/**/*.jsonl"
     MODELS = ("fable", "opus", "sonnet", "haiku")      # an alias, or the line inside a full id
@@ -115,7 +117,7 @@ class ClaudeCode:
         if api or fleet.subscription_via_proxy:
             if not lease.token:
                 raise ValueError(f"lease for profile {profile.name} has no token for the model proxy")
-            return {**common, "ANTHROPIC_BASE_URL": fleet.model_proxy,
+            return {**common, "ANTHROPIC_BASE_URL": f"{fleet.model_proxy.rstrip('/')}/{self.provider}",
                     "ANTHROPIC_API_KEY" if api else "CLAUDE_CODE_OAUTH_TOKEN": lease.token}
         if fleet.oauth_token_file is None:
             raise ValueError(f"profile {profile.name} has no credentials file")

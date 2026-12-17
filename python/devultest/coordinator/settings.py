@@ -60,6 +60,16 @@ class SkillLimits:
 
 
 @dataclass(frozen=True)
+class Price:
+    """A model's price in USD per million tokens (211): what the proxy's counts cost. `cached` is a
+    read from the provider's prompt cache, `cache_write` a write to it (Anthropic's; input if unset)."""
+    input: float
+    output: float
+    cached: float
+    cache_write: float
+
+
+@dataclass(frozen=True)
 class FleetSettings:
     coordinator_url: str          # how an agent on this machine reaches the coordinator
     claude: Path = Path("/usr/local/bin/claude")
@@ -84,7 +94,8 @@ class Settings:
     fleet: FleetSettings | None = None
     profiles: dict[str, Profile] = field(default_factory=dict)
     skills: dict[str, SkillLimits] = field(default_factory=dict)
-    
+    prices: dict[str, Price] = field(default_factory=dict)      # by the model's canonical name (211)
+        
     @property
     def url(self) -> str:
         """Where clients reach it: the first name, through tailscale serve; else where it listens."""
@@ -176,5 +187,20 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
             raise SetupError(f"{path}: [skills.{name}] limits are positive")
         limits[name] = SkillLimits(budget or None, minutes or None, turns or None, tests or None)
 
+    prices: dict[str, Price] = {}
+    for name, table in top.table("prices", {}).items():
+        t = _Table(table, f"[prices.{name}]")
+        given = t.number("input")
+        price = Price(given, t.number("output"), t.number("cached", given), t.number("cache_write", given))
+        t.done()
+        if min(price.input, price.output, price.cached, price.cache_write) < 0:
+            raise SetupError(f"{path}: [prices.{name}] prices are positive")
+        prices[name.strip().lower()] = price
+    for profile in profiles.values():                  # a lease's budget is kept by the proxy from these (211)
+        key = HARNESSES[profile.harness].canonical(profile.model) or profile.model.strip().lower()
+        if profile.enabled and profile.auth == "api-key" and key not in prices:
+            raise SetupError(f"{path}: [profiles.{profile.name}] pays per token for '{profile.model}' - give its "
+                             f"price as [prices.{key}] (input, output, cached; USD per million tokens)")
+
     top.done()
-    return Settings(path, host, port, names, database, projects, github, fleet, profiles, limits)
+    return Settings(path, host, port, names, database, projects, github, fleet, profiles, limits, prices)

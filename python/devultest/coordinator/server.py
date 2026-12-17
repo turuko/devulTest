@@ -15,7 +15,8 @@ from starlette.responses import JSONResponse
 from pydantic import AnyHttpUrl
 
 from .. import __version__
-from . import agents, intake, lessons, queries, runs, store, tools, issues, events, webhooks, prs
+from ..errors import Refused
+from . import agents, events, harnesses, intake, issues, ledger, lessons, queries, runs, store, tools, webhooks, prs
 from .settings import Settings
 
 MAX_PUSH = 32 * 1024 * 1024
@@ -123,22 +124,50 @@ def build(settings: Settings) -> MCPServer:
 
     @server.custom_route("/lease/model", methods=["POST"])
     async def lease_model(request: Request) -> JSONResponse:
-        """The model proxy's question (155): is this a live lease's token, and how does that lease
-        pay? Answered from the lease itself - the agent cannot choose another credential."""
+        """The model proxy's question (155, 211): is this a live lease's token, whose API may it call,
+        how does it pay - and is its budget spent? Answered from the lease itself - the agent cannot
+        choose another credential or provider."""
         token = _bearer(request)
 
-        def look() -> dict | None:
+        def look() -> tuple[dict | None, str | None]:
             with store.connect(settings.database) as db:
-                name = store.check_token(db, token, "read")
-                if name is None:
-                    return None
-                row = db.execute("SELECT id, auth FROM leases WHERE token_name = ? AND status IN ('starting', 'running')",
-                                 (name,)).fetchone()
-                return {"lease": row["id"], "auth": row["auth"]} if row is not None else None
-        found = await run_in_threadpool(look) if token else None
+                row = ledger.live(db, token)
+                if row is None:
+                    return None, None
+                return ({"lease": row["id"], "auth": row["auth"], "provider": harnesses.get(row["harness"]).provider},
+                        ledger.over(db, row))
+        found, over = await run_in_threadpool(look) if token else (None, None)
         if found is None:
             return JSONResponse({"error": "not the token of a live lease"}, status_code=401)
+        if over:
+            return JSONResponse({**found, "error": over}, status_code=402)
         return JSONResponse(found)
+
+    @server.custom_route("/lease/usage", methods=["POST"])
+    async def lease_usage(request: Request) -> JSONResponse:
+        """The model proxy's report (211): one answer's token counts for a live lease, priced and kept."""
+        token = _bearer(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "a JSON body is needed"}, status_code=400)
+
+        def keep() -> dict | None:
+            with store.connect(settings.database) as db:
+                row = ledger.live(db, token)
+                if row is None:
+                    return None
+                return ledger.record(db, settings, row, str(body.get("provider")), body.get("model"),
+                                     body.get("counts") or {})
+        if not token or not isinstance(body, dict):
+            return JSONResponse({"error": "not the token of a live lease"}, status_code=401)
+        try:
+            kept = await run_in_threadpool(keep)
+        except Refused as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if kept is None:
+            return JSONResponse({"error": "not the token of a live lease"}, status_code=401)
+        return JSONResponse(kept)
 
     @server.custom_route("/api/situation", methods=["GET"])
     async def situation(request: Request) -> JSONResponse:

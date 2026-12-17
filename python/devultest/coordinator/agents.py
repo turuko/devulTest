@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..errors import Refused
-from . import events, harnesses, patch, runs, skills, store, untrusted, work
+from . import events, harnesses, ledger, patch, runs, skills, store, untrusted, work
 from .settings import Profile, Settings
 
 UNIT = "devultest-agent@{}.service"
@@ -282,8 +282,10 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
     skill = skills.load(settings, item["project"], skill_name) if trial is None else None
     edits = trial is not None or bool(skill and skill["edits"])
     with store.connect(settings.database) as db:
-        db.execute("UPDATE leases SET commit_sha = ?, edits = ?, scope = ?, test_runs = ?, base_patch_id = ? WHERE id = ?",
-                   (commit, int(edits), scope, test_runs, base_patch, lease_id))
+        db.execute("""UPDATE leases SET commit_sha = ?, edits = ?, scope = ?, test_runs = ?, base_patch_id = ?,
+                      budget_usd = ? WHERE id = ?""",
+                   (commit, int(edits), scope, test_runs, base_patch,
+                    profile.budget_usd if profile.auth == "api-key" else None, lease_id))
     lines = [f"You are an agent started by the devulTest coordinator, lease {lease_id}, for work item #{item['id']}.",
              f"- The item is already claimed for you (holder lease-{lease_id}) for {profile.time_minutes} minutes; "
              "`heartbeat` if you need longer. Finish with `submit_result`; if you cannot, `release` it with the reason."]
@@ -353,9 +355,11 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
         if credits:
             set_state(db, f"fallback:{lease['profile']}", "1")
             reason = (reason or "") + " - the API credits ran out; the fallback profile takes over"
-        db.execute("""UPDATE leases SET status = ?, ended = ?, exit = ?, seconds = ?, cost_usd = ?, result_id = ?,
-                      reason = ? WHERE id = ?""",
-                   (status, store.now(), ended.get("exit"), ended.get("seconds"), outcome.cost_usd,
+        counted = ledger.spent(db, lease_id)             # the proxy's count; the harness's own kept beside it (211)
+        db.execute("""UPDATE leases SET status = ?, ended = ?, exit = ?, seconds = ?, cost_usd = ?, reported_usd = ?,
+                      result_id = ?, reason = ? WHERE id = ?""",
+                   (status, store.now(), ended.get("exit"), ended.get("seconds"),
+                    counted if counted is not None else outcome.cost_usd, outcome.cost_usd,
                     result["id"] if result else None, reason or None, lease_id))
         if lease["token_name"]:
             store.revoke_token(db, lease["token_name"])

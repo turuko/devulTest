@@ -211,6 +211,15 @@ SCHEMA = [
     ALTER TABLE lessons ADD COLUMN pr_branch TEXT;
     ALTER TABLE lessons ADD COLUMN pr_reason TEXT;
     """,
+    """
+    ALTER TABLE leases ADD COLUMN budget_usd REAL;
+    ALTER TABLE leases ADD COLUMN reported_usd REAL;
+    CREATE TABLE usage (
+        id INTEGER PRIMARY KEY, lease_id INTEGER NOT NULL REFERENCES leases(id), at TEXT NOT NULL,
+        provider TEXT NOT NULL, model TEXT, priced_as TEXT, input INTEGER NOT NULL, cached INTEGER NOT NULL,
+        cache_write INTEGER NOT NULL, output INTEGER NOT NULL, cost_usd REAL NOT NULL);
+    CREATE INDEX usage_by_lease ON usage (lease_id, id);
+    """,
 ]
 
 
