@@ -21,6 +21,8 @@ from pathlib import Path
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te",
        "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
 CREDENTIALS = {"x-api-key", "authorization"}          # whatever the agent sent there is its lease token
+ENCODING = {"accept-encoding"}                        # answers asked for plain, so the meter can read them
+COUNTED = ("/messages", "/responses", "/chat/completions")   # the paths whose answers are billed
 MAX_BODY = 32 * 1024 * 1024
 MAX_COUNTED = 8 * 1024 * 1024                         # a non-streamed answer read for its counts, at most
 
@@ -114,8 +116,9 @@ class Proxy:
             return _error(h, 413, "request_too_large", "request too large", name)
         body = h.rfile.read(length) if length else None
         asked = _model_of(body)
-        headers = {k: v for k, v in h.headers.items() if k.lower() not in HOP | CREDENTIALS}
+        headers = {k: v for k, v in h.headers.items() if k.lower() not in HOP | CREDENTIALS | ENCODING}
         headers[credential[0]] = credential[1]
+        headers["Accept-Encoding"] = "identity"
         target = provider.target
         connection_type = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
         upstream = connection_type(target.hostname or "", target.port, timeout=600)
@@ -148,6 +151,11 @@ class Proxy:
             self.report(token, name, meter.model or asked, counts)
         print(f"lease {lease['lease']} {h.command} {name}{path} -> {answer.status} in {time.monotonic() - started:.1f} s"
               + (f", {sum(counts.values())} tokens" if counts else ""), flush=True)
+        if not counts and 200 <= answer.status < 300 and path.split("?")[0].endswith(COUNTED):
+            encoding = (answer.getheader("content-encoding") or "").strip().lower()
+            why = (f"the answer came compressed ({encoding})" if encoding not in ("", "identity")
+                   else "no usage in the answer")
+            print(f"lease {lease['lease']} not counted: {why}", flush=True)
 
     # --- who may, and with what --------------------------------------------------------------------
 

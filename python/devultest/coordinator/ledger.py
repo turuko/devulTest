@@ -30,6 +30,13 @@ def spent(db: sqlite3.Connection, lease_id: int) -> float | None:
     return row[1] if row[0] else None
 
 
+def uncounted(db: sqlite3.Connection, lease: sqlite3.Row) -> bool:
+    """An ended api-key lease its harness says cost money, of which the proxy counted nothing - its
+    spend was taken from the harness, and its budget was never held."""
+    return (lease["auth"] == "api-key" and lease["status"] not in ("starting", "running")
+            and (lease["reported_usd"] or 0) > 0 and spent(db, lease["id"]) is None)
+
+
 def over(db: sqlite3.Connection, lease: sqlite3.Row) -> str | None:
     """Why the lease may not ask the model again - its budget spent - or None."""
     if lease["budget_usd"] is None:

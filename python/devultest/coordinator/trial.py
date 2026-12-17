@@ -13,7 +13,7 @@ import secrets
 import time
 
 from ..errors import Refused
-from . import agents, patch, runs, sandbox, store, untrusted, work
+from . import agents, ledger, patch, runs, sandbox, store, untrusted, work
 from .settings import Settings
 
 FILE = "devultest-trial.md"
@@ -117,6 +117,9 @@ def judge(settings: Settings, lease_id: int, line: str) -> dict:
         request = asked[0] if asked else None
         stored = db.execute("SELECT source, dirty FROM runs WHERE run = ?", (request["run"],)).fetchone() \
             if request and request["run"] else None
+        counted = ledger.spent(db, lease_id)
+        priced = sorted({r["priced_as"] or f"{r['model']} (no price)" for r in
+                         db.execute("SELECT model, priced_as FROM usage WHERE lease_id = ?", (lease_id,))})
     rows: list[dict] = []
 
     def row(what: str, ok: bool, detail: str = "", judged: bool = True) -> None:
@@ -140,6 +143,10 @@ def judge(settings: Settings, lease_id: int, line: str) -> dict:
     used = _tools_used(agents.lease_root(settings) / str(lease_id) / "transcript.jsonl")
     row("it had its Write and Grep tools, and used them", all(t in used for t in WANTED),
         "its own tools used: " + (", ".join(sorted(t for t in used if not t.startswith("mcp__"))) or "none"))
+    reported = lease.get("reported_usd")
+    shown = (f"proxy ${counted:.4f}" if counted is not None else "proxy counted nothing") + \
+        (f", harness ${reported:.4f}" if reported is not None else "") + (f" - priced as {', '.join(priced)}" if priced else "")
+    row("the proxy counted its tokens", counted is not None, shown, judged=lease["auth"] == "api-key")
     output = untrusted.read_json(agents.lease_root(settings) / str(lease_id) / "output.json", 4 << 20) or {}
     row("what the agent said", True, str(output.get("result") or "")[:400].replace("\n", " "), judged=False)
     passed = all(r["ok"] for r in rows if r["judged"])

@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import readout
 from ..errors import EXIT_CLEAN, Refused, SetupError
-from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial, fixes, fixprs, reviews
+from . import agents, lessons, queries, runs, stats, store, verdicts, work, issues, prs, sandbox, trial, fixes, fixprs, reviews, ledger
 from .settings import Settings
 
 
@@ -46,8 +46,10 @@ def main(args, settings: Settings) -> int:
                           f"{'enabled' if profile.enabled else 'disabled'}{' - ON FALLBACK' if fallback else ''}")
                 for row in agents.recent(db, args.limit):
                     cost = f"${row['cost_usd']:.2f}" if row["cost_usd"] is not None else "-"
+                    said = " - ".join(s for s in ("UNCOUNTED by the proxy" if ledger.uncounted(db, row) else "",
+                                                  row["reason"] or "") if s)
                     print(f"  lease {row['id']:<4} item #{row['item_id']:<4} {row['pass']:<5} {row['profile']:<16} {row['status']:<8} "
-                          f"{cost:>7} {row['started']}  {row['reason'] or ''}")
+                          f"{cost:>7} {row['started']}  {said}")
             case "drain":
                 agents.set_state(db, "drained", "1")
                 print("drained - no new agents start; running ones finish")

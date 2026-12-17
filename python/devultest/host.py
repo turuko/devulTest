@@ -160,6 +160,8 @@ class Host:
     def __init__(self, layout: Layout = Layout(), system: System | None = None, config: Path | None = None):
         self.layout, self.system = layout, system or System()
         self.config = config or layout.config
+        self._source: Path | None = None                # the config this version is judged by, if not self.config
+        self._swapped = False                           # the staged config put in place by this switch
         self._settings, self._settings_error = None, None
         self.out: Callable[[str], None] = print
 
@@ -170,10 +172,15 @@ class Host:
         if self._settings is None and self._settings_error is None:
             try:
                 from .coordinator import settings
-                self._settings = settings.load(self.config)
+                self._settings = settings.load(self._source or self.config)
             except (SetupError, OSError, ImportError) as e:
                 self._settings_error = str(e)
         return self._settings
+
+    @property
+    def staged(self) -> Path:
+        """The config a release that needs config changes is given - put in place by the switch to it."""
+        return self.config.with_name(self.config.name + ".next")
 
     @property
     def database(self) -> Path:
@@ -246,6 +253,9 @@ class Host:
         if self.settings is None:
             out.append(Item("config", self.layout.real(self.config), f"does not load: {self._settings_error}",
                             "loads with this version", manual="correct the config"))
+        if self.staged.exists():
+            out.append(Item("config", self.layout.real(self.staged), "waiting - the next upgrade puts it in place",
+                            "", info=True))
         return out
 
     def _secrets(self) -> list[Item]:
@@ -628,13 +638,26 @@ class Host:
             raise Refused(f"this is devultest {__version__} - switch to {to} with {L.real(L.venvs)}/{to}/bin/devultest")
         if not L.venv.is_symlink():
             raise Refused(f"{L.real(L.venv)} is not a link - run `devultest host install` first")
+        staged = self.staged.exists()
+        if staged:
+            self._source, self._settings, self._settings_error = self.staged, None, None
         if self.settings is None:
-            raise Refused(f"{L.real(self.config)} does not load with {to}: {self._settings_error} - nothing changed")
+            hint = "" if staged else (f" - if this release needs config changes, put them in {L.real(self.staged)} "
+                                      f"and keep {L.real(self.config)} as the running version reads it")
+            raise Refused(f"{L.real(self._source or self.config)} does not load with {to}: {self._settings_error}"
+                          f"{hint} - nothing changed")
         previous = Path(os.readlink(L.venv)).name
         if previous == to:
             self.out(f"already running {to}")
             return 0
-        self._changed, self._started, self._restart, self._kept_dir = set(), set(), False, None
+        said = self._loads(previous, self.config)
+        if said:
+            raise Refused(f"the running {previous} cannot read {L.real(self.config)}: {said} - it must, to drain and "
+                          f"to come back if {to} is not healthy. Put {to}'s config changes in {L.real(self.staged)} "
+                          "instead - nothing changed")
+        if staged:
+            self.out(f"{L.real(self.staged)} goes in place with {to}")
+        self._changed, self._started, self._restart, self._kept_dir, self._swapped = set(), set(), False, None, False
         was_drained = self._fleet_state(previous)["drained"]
         if not was_drained:
             self._fleet(previous, "drain")
@@ -646,6 +669,8 @@ class Host:
         kept = self._backup(previous)
         self.out(f"database and files kept in {L.real(kept)}")
         try:
+            if staged:
+                self._swap_config()
             self._link(to)
             for name in sorted(p.name for p in (SYSTEM / "units").iterdir()) + sorted(p.name for p in (SYSTEM / "polkit").iterdir()):
                 folder = L.units if name.endswith(".service") else L.polkit
@@ -674,6 +699,22 @@ class Host:
             self._fleet(to, "resume")
         self.out(f"upgraded from {previous} to {to}")
         return 0
+
+    def _loads(self, version: str, path: Path) -> str:
+        """'' if a version's own settings.load reads a config - else what it says. Read as the
+        coordinator's user, as the coordinator would; nothing is changed."""
+        script = ("import sys\nfrom devultest.coordinator import settings\ntry:\n    settings.load(sys.argv[1])\n"
+                  "except Exception as e:\n    print(e)\n    sys.exit(1)")
+        done = self.system.run([str(self.layout.venvs / version / "bin" / "python"), "-I", "-c", script, str(path)],
+                               as_user="devul", check=False)
+        return "" if done.returncode == 0 else ((done.stdout or done.stderr).strip().splitlines() or ["(no reason given)"])[-1]
+
+    def _swap_config(self) -> None:
+        """The staged config in place, in one step - the one it replaces is in the backup already."""
+        self.system.chown(self.staged, "root", "root")
+        os.chmod(self.staged, 0o644)
+        os.replace(self.staged, self.config)
+        self._swapped = True
 
     def _fleet(self, version: str, command: str, *more: str, check: bool = True) -> subprocess.CompletedProcess:
         return self.system.run([str(self.layout.venvs / version / "bin" / "devultest"), "fleet", "--config",
@@ -726,6 +767,7 @@ class Host:
             for name in names:
                 if (folder / name).is_file():
                     shutil.copy2(folder / name, kept / name)
+        shutil.copy2(self.config, kept / self.config.name)
         (kept / "previous").write_text(version + "\n", encoding="utf-8")
         return kept
 
@@ -754,6 +796,10 @@ class Host:
                 elif name in self._changed:
                     (folder / name).unlink(missing_ok=True)
         s.run(["systemctl", "daemon-reload"], check=False)
+        if self._swapped:                               # the staged config back where it was, the old in place
+            os.replace(self.config, self.staged)
+            shutil.copy2(kept / self.config.name, self.config)
+            self.out(f"{L.real(self.config)} is {previous}'s again; {L.real(self.staged)} waits as it was")
         database = self.database
         for extra in (Path(f"{database}-wal"), Path(f"{database}-shm")):
             extra.unlink(missing_ok=True)
