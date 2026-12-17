@@ -549,8 +549,11 @@ class Host:
         return self.layout.at(str(harnesses.get(harness).binary(self.settings.fleet)))
 
     def _version(self, binary: Path) -> str:
-        """What a harness CLI says its version is - '' if it does not run."""
-        said = self.system.run([str(binary), "--version"], check=False)
+        """What a harness CLI says its version is - '' if it does not run, or is not there."""
+        try:
+            said = self.system.run([str(binary), "--version"], check=False)
+        except OSError:
+            return ""
         found = re.search(r"\d+\.\d+\.\d+[\w.-]*", said.stdout or "") if said.returncode == 0 else None
         return found.group(0) if found else ""
 
