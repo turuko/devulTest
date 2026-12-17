@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 User=devul-proxy
 Group=devul-proxy
-ExecStart=/opt/devultest/venv/bin/devultest model-proxy --port 8890 --api-key-file "/etc/devultest/anthropic-api-key" --oauth-token-file "/etc/devultest/claude-oauth-token"
+ExecStart=/opt/devultest/venv/bin/devultest model-proxy --port 8890 --api-key-file "/etc/devultest/anthropic-api-key" --oauth-token-file "/etc/devultest/claude-oauth-token" --openai-key-file "/etc/devultest/openai-api-key"
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict

@@ -39,6 +39,19 @@ CHECKED = ("devultest-agent@.service", "devultest-run@.service")  # a change ask
 GROUPS = ("devul", "devul-proxy", "devul-agent", "devul-run")
 MEMBERS = {"devul-agent": "devul", "devul-run": "devul"}   # the coordinator shares leases and boxes through these
 PROXY_KEYS = ("/etc/devultest/anthropic-api-key", "/etc/devultest/claude-oauth-token")   # as the proxy's unit names them
+OPENAI_KEY = "/etc/devultest/openai-api-key"   # the proxy's unit names it too; asked for once a profile calls OpenAI
+PROVIDER_KEYS = {"anthropic": PROXY_KEYS[0], "openai": OPENAI_KEY}
+PINS = {"claude-code": ("2.1.345", "@anthropic-ai/claude-code"),   # each harness CLI this release is proven with (221)
+        "codex": ("0.178.0", "@openai/codex")}
+HARNESS_HOME = "/opt/devultest/harnesses"       # a pinned CLI per version, beside the others; `current` the one used
+UPSTREAMS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
+MODELS = """import json, sys, urllib.request
+provider, key_file, upstream = sys.argv[1:4]
+key = open(key_file, encoding="utf-8").read().strip()
+headers = {"x-api-key": key, "anthropic-version": "2023-06-01"} if provider == "anthropic" else {"Authorization": "Bearer " + key}
+with urllib.request.urlopen(urllib.request.Request(upstream + "/v1/models?limit=1000", headers=headers), timeout=30) as answer:
+    print(json.dumps(sorted(m["id"] for m in json.load(answer)["data"])))
+"""                                 # run as devul-proxy, the one user that reads the keys: the ids only, never the key
 NOLOGIN = "/usr/sbin/nologin"
 LOADS = """import sys
 from pathlib import Path
@@ -232,6 +245,7 @@ class Host:
     def _folders(self) -> list[Item]:
         L = self.layout
         want = [(L.opt, "root", "root", 0o755), (L.venvs, "root", "root", 0o755), (L.etc, "root", "root", 0o755),
+                (L.etc / "profiles.d", "root", "root", 0o755),
                 (L.state, "devul", "devul", 0o750), (L.state / "leases", "devul", "devul-agent", 0o2770),
                 (L.state / "runbox", "devul", "devul-run", 0o2770), (L.state / "godot-cache", "devul", "devul", 0o755),
                 (L.state / ".ssh", "devul", "devul", 0o700), (L.backups, "root", "root", 0o700)]
@@ -279,7 +293,10 @@ class Host:
             wanted.append((self.layout.at(str(cfg.github.private_key)), "root", "devul", 0o640, "pem"))
             if cfg.github.webhook_secret_file is not None:
                 wanted.append((self.layout.at(str(cfg.github.webhook_secret_file)), "root", "devul", 0o640, "line"))
-        for key in PROXY_KEYS:
+        keys: list[str] = list(PROXY_KEYS)
+        if any(_provider(p.harness) == "openai" for p in cfg.profiles.values()):
+            keys.append(OPENAI_KEY)
+        for key in keys:
             wanted.append((self.layout.at(key), "root", "devul-proxy", 0o640, "line"))
         for project in cfg.projects.values():
             wanted.append((self.layout.at(str(project.deploy_key)), "devul", "devul", 0o600, "deploy"))
@@ -510,15 +527,46 @@ class Host:
                                 f"{version} at {godot}", manual=f"install Godot {version} (standard, Linux) and name it in the machine file"))
         if got:
             out.append(Item("tools", "Godot", got, "", info=True))
-        for harness in sorted({p.harness for p in cfg.profiles.values() if p.enabled}):
-            if harness == "claude-code" and cfg.fleet is not None:
-                said = s.run([str(cfg.fleet.claude), "--version"], check=False)
-                if said.returncode != 0:
-                    out.append(Item("tools", f"{harness} at {cfg.fleet.claude}", "not found", "installed",
-                                    manual="npm install -g @anthropic-ai/claude-code  (then the sandbox checks and trial again)"))
-                else:
-                    out.append(Item("tools", harness, said.stdout.strip(), "", info=True))
+        for harness in sorted({p.harness for p in cfg.profiles.values()}):
+            if cfg.fleet is None or harness not in PINS:
+                continue
+            pin, package = PINS[harness]
+            binary = self._binary(harness)
+            got = self._version(binary)
+            if got == pin:
+                out.append(Item("tools", harness, got, "", info=True))
+            elif harness == "codex":
+                out.append(Item("tools", f"{harness} at {binary}", got or "not found", f"{pin}, as this release pins it",
+                                lambda pin=pin, package=package: self._install_harness("codex", pin, package)))
+            else:
+                out.append(Item("tools", f"{harness} at {binary}", got or "not found", f"{pin}, as this release pins it",
+                                manual=f"npm install -g {package}@{pin}  (then the sandbox checks and trial again)"))
         return out
+
+    def _binary(self, harness: str) -> Path:
+        from .coordinator import harnesses
+        assert self.settings is not None and self.settings.fleet is not None
+        return self.layout.at(str(harnesses.get(harness).binary(self.settings.fleet)))
+
+    def _version(self, binary: Path) -> str:
+        """What a harness CLI says its version is - '' if it does not run."""
+        said = self.system.run([str(binary), "--version"], check=False)
+        found = re.search(r"\d+\.\d+\.\d+[\w.-]*", said.stdout or "") if said.returncode == 0 else None
+        return found.group(0) if found else ""
+
+    def _install_harness(self, harness: str, version: str, package: str) -> None:
+        """A pinned CLI into its own folder, then `current` pointed at it in one step (221)."""
+        home = self.layout.at(HARNESS_HOME) / harness
+        target = home / version
+        home.mkdir(parents=True, exist_ok=True)
+        if not (target / "node_modules" / ".bin").is_dir():
+            self.system.run(["npm", "install", "--prefix", str(target), "--no-audit", "--no-fund", "--omit=dev",
+                             f"{package}@{version}"])
+        tmp = home / ".current"
+        if tmp.is_symlink() or tmp.exists():
+            tmp.unlink()
+        os.symlink(version, tmp)
+        os.replace(tmp, home / "current")
 
     def _checks(self) -> list[Item]:
         """The sandbox checks and edit trial, passed on the units as they are now (158, 179)."""
@@ -702,8 +750,8 @@ class Host:
             self._rollback(previous, kept)
             raise Refused(f"the upgrade to {to} was put back - {why}. The fleet stays drained; {previous} runs again")
         self.out(f"devultest {to} is running")
-        if self._changed & set(CHECKED):
-            self.out("the agent or run unit changed - the sandbox checks and the edit trial again:")
+        if self._changed & set(CHECKED) or [i for i in self._checks() if not i.info]:
+            self.out("a unit or a harness changed - the sandbox checks and the edit trial again:")
             if not self._recheck():
                 self.out("a check did not pass - the fleet stays drained until it does (`fleet resume` after)")
                 return 1
@@ -837,7 +885,151 @@ class Host:
         return ok
 
 
+    # --- adding an agent (208, 220) ---------------------------------------------------------------
+
+    def agent_add(self, name: str, harness_name: str, auth: str = "api-key", budget: float = 1.0,
+                  minutes: int = 20, wait: int = WAIT_MINUTES, yes: bool = False) -> int:
+        """A profile of its own in profiles.d, proven before it works: the harness CLI at the version
+        this release pins, the provider's key asked for without echo, the model chosen from what the key
+        may call and priced, the profile written disabled - then, with the fleet drained and the
+        coordinator restarted on it, the harness's sandbox check and an edit trial with this profile.
+        Enabled only if both pass; else it stays disabled, and the fleet resumes without it."""
+        from .coordinator import harnesses
+        from .coordinator import settings as coordinator_settings
+        self._require_root()
+        L, s, cfg = self.layout, self.system, self.settings
+        if cfg is None or cfg.fleet is None:
+            raise Refused(f"{L.real(self.config)} does not load, or has no [fleet]: {self._settings_error or ''}")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+            raise Refused(f"'{name}' - a profile's name is lowercase letters, digits and '-'")
+        if harness_name not in harnesses.HARNESSES or harness_name not in PINS:
+            raise Refused(f"harness '{harness_name}' - one of {', '.join(h for h in harnesses.HARNESSES if h in PINS)}")
+        harness = harnesses.get(harness_name)
+        if auth not in harness.auths:
+            raise Refused(f"{harness_name} takes auth {' or '.join(harness.auths)}")
+        file = L.etc / "profiles.d" / f"{name}.toml"
+        if name in cfg.profiles or file.exists():
+            raise Refused(f"there is a profile called '{name}' already")
+        if not 0 < budget <= 20 or not 1 <= minutes <= 50:
+            raise Refused("a budget from $0.01 to $20 a lease, and 1 to 50 minutes")
+        pin, package = PINS[harness_name]
+        binary = self._binary(harness_name)
+        got = self._version(binary)
+        if got != pin:
+            if harness_name != "codex":
+                raise Refused(f"{harness_name} at {binary} is {got or 'not installed'} - install {pin} first: "
+                              f"npm install -g {package}@{pin}")
+            self.out(f"installing {harness_name} {pin} into {L.real(L.at(HARNESS_HOME))}/{harness_name}/{pin} ...")
+            self._install_harness(harness_name, pin, package)
+            if self._version(binary) != pin:
+                raise Refused(f"{harness_name} at {binary} still does not say {pin} - nothing else changed")
+        key = L.at(PROVIDER_KEYS[harness.provider])
+        if auth == "api-key" and not (key.is_file() and key.stat().st_size > 0):
+            self.out(f"{harness.provider}'s API key goes to {L.real(key)}, readable only by the model proxy")
+            self._write_secret(key, "root", "devul-proxy", 0o640, "line")
+        models = [m for m in self._models(harness.provider) if harness.canonical(m) is not None]
+        if not models:
+            raise Refused(f"the key lists no {harness.family} model this harness can run")
+        self.out("the models this key may call:")
+        for i, model in enumerate(models, 1):
+            self.out(f"  {i:>3}  {model}")
+        chosen = s.ask("the model for this profile (its name or number)").strip()
+        model = models[int(chosen) - 1] if chosen.isdigit() and 0 < int(chosen) <= len(models) else chosen
+        if model not in models:
+            raise Refused(f"'{model}' is not one this key lists - nothing changed")
+        canonical = harness.canonical(model) or model
+        text = (f"[profiles.{name}]\nharness = {json.dumps(harness_name)}\nmodel = {json.dumps(model)}\n"
+                f"auth = {json.dumps(auth)}\nbudget_usd = {budget}\ntime_minutes = {minutes}\nenabled = false\n")
+        if auth == "api-key" and canonical not in cfg.prices:
+            self.out(f"its price, in USD per million tokens, from {harness.provider}'s pricing page:")
+            prices = {what: self._price(f"  {what}") for what in ("input", "cached", "output")}
+            text += (f"\n[prices.{json.dumps(canonical)}]\n" +
+                     "".join(f"{what} = {value}\n" for what, value in prices.items()))
+        self._write_text(file, text)
+        try:
+            coordinator_settings.load(self.config)
+        except SetupError as e:
+            file.unlink()
+            raise Refused(f"the profile would not load: {e} - nothing changed") from None
+        self.out(f"wrote {L.real(file)}, disabled")
+        if not yes and not s.confirm(f"drain the fleet, restart the coordinator and check {name} now?"):
+            self.out(f"{L.real(file)} stays, disabled - run agent add again to check it, after removing it")
+            return 1
+        current = Path(os.readlink(L.venv)).name if L.venv.is_symlink() else __version__
+        was_drained = self._fleet_state(current)["drained"]
+        if not was_drained:
+            self._fleet(current, "drain")
+        try:
+            busy = self._wait_idle(current, wait, False)
+            if busy:
+                raise Refused(f"{busy} still running after {wait} minutes - {L.real(file)} is written, disabled; "
+                              "run agent add again later, or remove it")
+            self._restart_coordinator(current)
+            passed = True
+            for step in (["--harness", harness_name], ["--trial", "--profile", name]):
+                done = self._fleet(current, "sandbox-check", *step, check=False)
+                ok = done.returncode == 0
+                passed = passed and ok
+                self.out(f"  sandbox-check {' '.join(step)}: {'passed' if ok else 'FAILED'}")
+                self.out("    " + "\n    ".join((done.stdout or done.stderr).strip().splitlines()[-15:]))
+                if not ok:
+                    break
+            if not passed:
+                self.out(f"{name} stays disabled - {L.real(file)} is kept; correct what failed and run the check again, "
+                         "then set enabled = true")
+                return 1
+            self._write_text(file, text.replace("enabled = false", "enabled = true", 1))
+            self._restart_coordinator(current)
+            self.out(f"{name} is enabled: {harness_name} {pin}, {model}")
+            return 0
+        finally:
+            if not was_drained:
+                self._fleet(current, "resume", check=False)
+
+    def _models(self, provider: str) -> list[str]:
+        """The models the provider's key may call, asked as the proxy's user - the key never leaves it."""
+        L = self.layout
+        done = self.system.run([str(L.venv / "bin" / "python"), "-I", "-c", MODELS, provider,
+                                PROVIDER_KEYS[provider], UPSTREAMS[provider]], as_user="devul-proxy", check=False)
+        try:
+            found = json.loads(done.stdout)
+        except ValueError:
+            found = None
+        if done.returncode != 0 or not isinstance(found, list):
+            raise Refused(f"{provider} did not list the models for this key - "
+                          f"{(done.stderr or done.stdout).strip().splitlines()[-1:] or ['no answer']}")
+        return [str(m) for m in found]
+
+    def _price(self, what: str) -> float:
+        given = self.system.ask(what)
+        try:
+            value = float(given)
+        except ValueError:
+            raise Refused(f"'{given}' is not a price - nothing changed") from None
+        if not 0 <= value < 1000:
+            raise Refused(f"{value} is not a price per million tokens - nothing changed")
+        return value
+
+    def _write_text(self, path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.new")
+        tmp.write_text(text, encoding="utf-8")
+        self.system.chown(tmp, "root", "root")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+
+    def _restart_coordinator(self, version: str) -> None:
+        self.system.run(["systemctl", "restart", "devultest-coordinator.service"])
+        if not self._healthy(version):
+            raise Refused(f"the coordinator did not answer /health as {version} after the restart - "
+                          "look at journalctl -u devultest-coordinator")
+
+
 # --- pieces ----------------------------------------------------------------------------------------
+
+def _provider(harness: str) -> str | None:
+    from .coordinator import harnesses
+    return harnesses.HARNESSES[harness].provider if harness in harnesses.HARNESSES else None
 
 def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -879,4 +1071,6 @@ def main(args) -> int:
             return host.upgrade(args.tag, args.wait, args.stop, args.yes)
         case "switch":
             return host.switch(args.to, args.wait, args.stop)
+        case "agent":
+            return host.agent_add(args.name, args.harness, args.auth, args.budget, args.minutes, args.wait, args.yes)
     return 1

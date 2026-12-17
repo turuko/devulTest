@@ -70,11 +70,26 @@ def answered(db, item_id: int) -> set[str]:
                                             (item_id,)) if (name := harnesses.canonical(model)) is not None}
 
 
+def families(db, item_id: int) -> set[str]:
+    """The families of the harnesses that have a result on the item."""
+    return {f for (label,) in db.execute("SELECT harness FROM results WHERE item_id = ?", (item_id,))
+            if (f := harnesses.family(label)) is not None}
+
+
 def pick(db, settings: Settings, check_of: int | None = None) -> Profile | None:
     """In the config's order, the first enabled primary profile with room - or its fallback, once
-    the primary has run out of credits (127). For a check of an item, only a model that has not
-    answered on it."""
-    taken = answered(db, check_of) if check_of is not None else set()
+    the primary has run out of credits (127); a primary out of credits with no fallback waits for
+    `fleet resume` (217). For a check of an item, only a model that has not answered on it - and one
+    of another family first, where one can (219)."""
+    if check_of is not None:
+        seen = families(db, check_of)
+        other = _pick(db, settings, answered(db, check_of), lambda p: harnesses.get(p.harness).family not in seen)
+        if other is not None:
+            return other
+    return _pick(db, settings, answered(db, check_of) if check_of is not None else set(), lambda p: True)
+
+
+def _pick(db, settings: Settings, taken: set[str], wanted) -> Profile | None:
     for profile in settings.profiles.values():
         if not profile.enabled or profile.fallback_for:
             continue
@@ -83,7 +98,7 @@ def pick(db, settings: Settings, check_of: int | None = None) -> Profile | None:
                            None)
             if profile is None:
                 continue
-        if harnesses.canonical(profile.model) in taken:
+        if harnesses.canonical(profile.model) in taken or not wanted(profile):
             continue
         running = db.execute("SELECT count(*) FROM leases WHERE profile = ? AND status IN ('starting', 'running')",
                              (profile.name,)).fetchone()[0]
@@ -291,7 +306,8 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
              "`heartbeat` if you need longer. Finish with `submit_result`; if you cannot, `release` it with the reason."]
     lines += brief if brief is not None else [
              f"- Your working directory is the project at commit {commit[:7]}, read-only. You have the coordinator's "
-             "tools and can read files here - no shell, no edits, no web."]
+             "tools, and can read and search the files here."]
+    lines.append(harness.tools(edits))
     lines.append("- Your model and harness are recorded by the coordinator.")
     if which == "check":
         lines.append("- You are an independent check: another agent has already triaged this item, and its result "
@@ -313,6 +329,8 @@ def _prepare(settings: Settings, lease_id: int, item, profile: Profile, commit: 
                                               "remove": list(harness.folders)}), 0o640)
     for name, text in harness.private_files(lease).items():
         _write(private / name, text, 0o640)
+    for name, text in harness.lease_files(fleet, profile, lease).items():   # in its own folders: its to write
+        _write(root / name, text, 0o660)
     env = harness.env(fleet, profile, lease)
     _write(private / "env", "".join(f"{k}={v}\n" for k, v in env.items()), 0o600)
 
@@ -335,10 +353,11 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
     agent did not finish it, the credentials and worktree removed, the transcript kept."""
     root = lease_root(settings) / str(lease_id)
     ended = untrusted.read_json(root / "exit.json", 1 << 16) or {}         # written in the unit: hostile input (166)
-    output = untrusted.read_json(root / "output.json", 4 << 20) or {}
     stderr = untrusted.tail_text(root / "stderr.log", 2000)
     with store.connect(settings.database) as db:
         lease = db.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+        harness = harnesses.HARNESSES.get(lease["harness"])
+        output = harness.output(root) if harness else {}           # read as hostile input, by its harness
         result = db.execute("SELECT id FROM results WHERE item_id = ? AND author = ? ORDER BY id DESC LIMIT 1",
                             (lease["item_id"], lease["token_name"])).fetchone()
         fixed = lease["pass"] in ("fix", "review") and db.execute(   # kept with its fix, or its review
@@ -354,7 +373,10 @@ def close(settings: Settings, lease_id: int, status: str | None = None, reason: 
             reason = outcome.said
         if credits:
             set_state(db, f"fallback:{lease['profile']}", "1")
-            reason = (reason or "") + " - the API credits ran out; the fallback profile takes over"
+            standin = any(p.fallback_for == lease["profile"] and p.enabled for p in settings.profiles.values())
+            reason = (reason or "") + (" - the API credits ran out; the fallback profile takes over" if standin else
+                                       f" - the API credits ran out; {lease['profile']} waits for "
+                                       f"`fleet resume {lease['profile']}`")
         counted = ledger.spent(db, lease_id)             # the proxy's count; the harness's own kept beside it (211)
         db.execute("""UPDATE leases SET status = ?, ended = ?, exit = ?, seconds = ?, cost_usd = ?, reported_usd = ?,
                       result_id = ?, reason = ? WHERE id = ?""",

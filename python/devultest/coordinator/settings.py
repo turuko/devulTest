@@ -14,6 +14,8 @@ import re
 
 
 DEFAULT_PATH = Path("/etc/devultest/coordinator.toml")
+PROFILES_D = "profiles.d"           # beside the config: a file per added agent (208, 220)
+CODEX = "/opt/devultest/harnesses/codex/current/node_modules/.bin/codex"
 HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$")
 
 
@@ -39,7 +41,7 @@ class Profile:
     """What runs and how it pays - not a job: any profile takes any work, in the order the config
     lists them (127)."""
     name: str
-    harness: str                  # an adapter in harnesses.py - "claude-code" so far
+    harness: str                  # an adapter in harnesses.py - "claude-code" or "codex"
     model: str                    # name a model the same way in every profile: a check pass needs a different one
     auth: str                     # "api-key" (the Console's credits) or "subscription" (the fallback)
     concurrent: int
@@ -81,7 +83,8 @@ class FleetSettings:
     model_proxy: str = "http://127.0.0.1:8890"   # the key-injecting proxy, which agents are pointed at (155)
     subscription_via_proxy: bool = False         # a subscription token injected too - once proven live
     require_sandbox_check: bool = True           # no agent of a harness that has not passed on this unit (158)
-
+    codex: Path = Path(CODEX)                    # the pinned Codex CLI, as `host agent add` installs it (220)
+    
 @dataclass(frozen=True)
 class Settings:
     path: Path
@@ -104,7 +107,8 @@ class Settings:
 
 def load(path: Path = DEFAULT_PATH) -> Settings:
     top = _Table(_read_toml(path), str(path))
-
+    added = _profiles_d(path, top.data)
+    
     server = _Table(top.table("server"), "[server]")
     host = server.string("host", "127.0.0.1")
     port = server.whole("port", 8765)
@@ -144,7 +148,7 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
                           f.string("proxy", "http://127.0.0.1:8888"), Path(key) if key else None,
                           Path(oauth) if oauth else None, f.number("daily_usd", 5.0), f.whole("settle_minutes", 5),
                           f.string("model_proxy", "http://127.0.0.1:8890"), f.boolean("subscription_via_proxy", False),
-                          f.boolean("require_sandbox_check", True))
+                          f.boolean("require_sandbox_check", True), Path(f.string("codex", CODEX)))
     f.done()
 
     profiles: dict[str, Profile] = {}
@@ -157,15 +161,17 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
                           budget or None, t.whole("max_turns", 60), t.string("fallback_for", "") or None,
                           t.boolean("enabled", True))
         t.done()
-        where = f"{path}: [profiles.{name}]"
+        where = f"{added.get(name, path)}: [profiles.{name}]"
         if profile.harness not in HARNESSES:
             raise SetupError(f"{where}: harness '{profile.harness}' - one of {', '.join(HARNESSES)}")
         if auth == "api-key" and profile.budget_usd is None:
             raise SetupError(f"{where}: an api-key profile needs budget_usd")
-        if auth == "subscription" and fleet.oauth_token_file is None and not fleet.subscription_via_proxy:
-            raise SetupError(f"{where}: a subscription profile needs [fleet] oauth_token_file")
         if auth not in ("api-key", "subscription"):
             raise SetupError(f"{where}: auth is 'api-key' or 'subscription'")
+        if auth not in HARNESSES[profile.harness].auths:
+            raise SetupError(f"{where}: harness {profile.harness} takes auth {' or '.join(HARNESSES[profile.harness].auths)}")
+        if auth == "subscription" and fleet.oauth_token_file is None and not fleet.subscription_via_proxy:
+            raise SetupError(f"{where}: a subscription profile needs [fleet] oauth_token_file")
         profiles[name] = profile
     for profile in profiles.values():
         if profile.fallback_for and profile.fallback_for not in profiles:
@@ -199,8 +205,34 @@ def load(path: Path = DEFAULT_PATH) -> Settings:
     for profile in profiles.values():                  # a lease's budget is kept by the proxy from these (211)
         key = HARNESSES[profile.harness].canonical(profile.model) or profile.model.strip().lower()
         if profile.enabled and profile.auth == "api-key" and key not in prices:
-            raise SetupError(f"{path}: [profiles.{profile.name}] pays per token for '{profile.model}' - give its "
-                             f"price as [prices.{key}] (input, output, cached; USD per million tokens)")
+            table = f'"{key}"' if "." in key else key          # a dot in a bare key would make a table of its own
+            raise SetupError(f"{added.get(profile.name, path)}: [profiles.{profile.name}] pays per token for "
+                             f"'{profile.model}' - give its price as [prices.{table}] (input, output, cached; "
+                             "USD per million tokens)")
 
     top.done()
     return Settings(path, host, port, names, database, projects, github, fleet, profiles, limits, prices)
+
+
+def _profiles_d(path: Path, data: dict) -> dict[str, Path]:
+    """Each file in profiles.d beside the config, merged into it (220): one `[profiles.<name>]` and,
+    if its model has none yet, its `[prices.<model>]` - nothing else, and no name given twice. The
+    main config stays the developer's; an added agent is a file of its own. Returns where each
+    added profile came from, for the errors."""
+    folder = path.parent / PROFILES_D
+    added: dict[str, Path] = {}
+    for file in sorted(folder.glob("*.toml")) if folder.is_dir() else []:
+        extra = _read_toml(file)
+        if set(extra) - {"profiles", "prices"} or not isinstance(extra.get("profiles"), dict) \
+                or len(extra["profiles"]) != 1 or not isinstance(extra.get("prices", {}), dict):
+            raise SetupError(f"{file}: a profile file holds one [profiles.<name>] and, at most, its [prices.<model>]")
+        name, table = next(iter(extra["profiles"].items()))
+        if name in data.get("profiles", {}):
+            raise SetupError(f"{file}: profile '{name}' is given twice")
+        data.setdefault("profiles", {})[name] = table
+        added[name] = file
+        for model, price in extra.get("prices", {}).items():
+            if model.strip().lower() in {m.strip().lower() for m in data.get("prices", {})}:
+                raise SetupError(f"{file}: [prices.{model}] is given twice")
+            data.setdefault("prices", {})[model] = price
+    return added

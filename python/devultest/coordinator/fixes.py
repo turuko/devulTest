@@ -318,8 +318,7 @@ def launch(settings: Settings, item_id: int, profile: Profile, started_by: str, 
     brief = [f"- This is a fix pass, {kind}: {why}. Your working directory is the project at commit "
              f"{ref['commit_sha'][:7]} on {ref['branch'] or '-'}, where run {ref['run']} still shows the item - "
              "the run your patch is judged against.",
-             f"- You may edit with your Edit and Write tools: {may}. Never the baselines, .github/, "
-             "addons/devultest/ or devultest.toml. No shell, no web.",
+             f"- You may edit {may}. Never the baselines, .github/, addons/devultest/ or devultest.toml.",
              f"- test_patch runs your worktree in the coordinator's sandbox - {tests} runs this lease. What your "
              "worktree holds when you stop is your final patch: the coordinator runs it over the default set as the "
              "gate, and a developer reads every line."]

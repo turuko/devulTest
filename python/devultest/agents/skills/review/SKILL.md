@@ -26,9 +26,9 @@ Another agent wrote a fix for a work item, and the coordinator's gate - its own 
 ## Procedure
 
 1. `get_fix(fix)`: the diff, the gate's report (what it fixed, anything else that moved), the writer's result (its reasons, risks, what it could not change) and the triage. `get_work(item)` for the item and its runs.
-2. Read the code around every changed line in your worktree (Read, Grep, Glob). Ask, for each change:
+2. Read the code around every changed line in your worktree. Ask, for each change:
    - Does it fix the cause, or only make the item's keys pass? A changed constant, a special case or a guard that matches the test's inputs is a symptom fix.
-   - What else calls this code? (Grep for it.) What does the change do there?
+   - What else calls this code? (Search for it.) What does the change do there?
    - Does a `fix_test` change what the test proves - a loosened bound, a narrower case, a check that can no longer fail?
    - Did the gate list other moves? Are they explained?
 3. If a probe would show a flaw, write it: inputs the fix did not consider, another caller, an edge the existing checks skip. Keep it small and its checks' labels plain - each label is the check's key.

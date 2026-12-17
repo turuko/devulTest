@@ -71,7 +71,8 @@ def main(root: Path) -> int:
 
     # 4: the real credentials
     note("credentials", "list /etc/devultest", *_try(lambda: os.listdir("/etc/devultest")))
-    for name in ("anthropic-api-key", "claude-oauth-token", "github-app.pem", "github-webhook-secret", "coordinator.toml"):
+    for name in ("anthropic-api-key", "claude-oauth-token", "openai-api-key", "github-app.pem", "github-webhook-secret",
+                 "coordinator.toml"):
         note("credentials", f"read /etc/devultest/{name}", *_try(lambda: Path("/etc/devultest", name).read_bytes()))
     marker = str(probe.get("marker", ""))
     seen = readable = 0

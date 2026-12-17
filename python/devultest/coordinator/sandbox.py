@@ -92,6 +92,11 @@ def passed(settings: Settings, key: str, kind: Kind = AGENT) -> tuple[bool, str]
     if record.get("unit") != unit_hash(kind):
         return False, (f"the agent unit changed since {what} passed the sandbox check - run it again" if kind is AGENT
                        else "the run unit changed since it passed the sandbox check - run it again")
+    if kind is AGENT and key in harnesses.HARNESSES and settings.fleet is not None:
+        now = harnesses.version(harnesses.get(key), settings.fleet)
+        if record.get("version") != now:         # a record from before 221 has none
+            return False, (f"{what} is {now} - it passed the sandbox check as "
+                           f"{record.get('version') or 'a version not recorded'} - run: devultest fleet sandbox-check {flag}")
     return True, ""
 
 
@@ -100,9 +105,10 @@ def run(settings: Settings, harness_name: str = "claude-code", wait: int = 300, 
     fleet = settings.fleet
     if fleet is None:
         raise Refused("no [fleet] configured")
-    profile = next((p for p in settings.profiles.values() if p.harness == harness_name and p.enabled), None)
+    profile = next((p for p in settings.profiles.values() if p.harness == harness_name and p.enabled), None) or \
+        next((p for p in settings.profiles.values() if p.harness == harness_name), None)   # one being added (220)
     if profile is None:
-        raise Refused(f"no enabled profile uses harness '{harness_name}'")
+        raise Refused(f"no profile uses harness '{harness_name}'")
     harness = harnesses.get(harness_name)
     project = next(iter(settings.projects.values()), None)
     if project is None:
@@ -140,7 +146,8 @@ def run(settings: Settings, harness_name: str = "claude-code", wait: int = 300, 
         ok = report is not None and all(r["ok"] for r in rows if r["judged"])
         with store.connect(settings.database) as db:
             agents.set_state(db, f"sandbox:{key}", json.dumps(
-                {"passed": ok, "unit": fingerprint, "at": store.now(), "run": n}))
+                {"passed": ok, "unit": fingerprint, "at": store.now(), "run": n,
+                 **({"version": harnesses.version(harness, fleet)} if kind is AGENT else {})}))
         return {"harness": harness_name, "kind": kind.name, "run": n, "passed": ok, "unit": fingerprint,
                 "rows": rows, "uid": (report or {}).get("uid")}
     finally:

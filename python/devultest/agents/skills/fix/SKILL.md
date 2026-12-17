@@ -30,8 +30,8 @@ The item has been triaged - by two models that agreed, or by the developer's ver
 1. `get_work(item)`: the suite, its keys, the runs, the triage results and the verdict. The prompt names the commit your worktree is at and the run that still shows the failure there - the gate's reference.
 2. `get_diff` and `get_failures` on that run: the exact checks failing and values moved, with before and after. `get_log` for a backtrace.
 3. `get_commit` on the triage's first bad commit: what changed. A regression is usually a line in that diff; read the file as it is now in your worktree.
-4. Find the cause in the files (Grep, Glob, Read). Name it to yourself in one sentence before you edit.
-5. Edit - Edit for a change to a file, Write for a new one.
+4. Find the cause in the files: search them, and read the code around what you find. Name it to yourself in one sentence before you edit.
+5. Make the change, with your own tools - the prompt names them.
 6. `test_patch` with the item's suite, then `run_status(request, wait=120)` until it is done. Read the run with `get_diff` and `get_failures`: the item's keys should be gone, and nothing new failing or moved. You have a few patched runs - the prompt says how many; spend them on evidence, not on guessing.
 7. If something else moved, decide whether your change should have moved it. If not, narrow the change and test again. If it should, say why in `risks`.
 8. Once the suite is right, one `test_patch` with no suites - the default set - so the gate holds no surprise. Keep a run for it: it is the last thing you do before submitting.

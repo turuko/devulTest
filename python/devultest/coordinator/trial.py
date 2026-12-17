@@ -13,29 +13,27 @@ import secrets
 import time
 
 from ..errors import Refused
-from . import agents, ledger, patch, runs, sandbox, store, untrusted, work
+from . import agents, harnesses, ledger, patch, runs, sandbox, store, work
 from .settings import Settings
 
 FILE = "devultest-trial.md"
 PROMPT = """You are a devulTest edit trial, lease {lease}: a check that your tools work in this sandbox, not work on an item. Do exactly these steps, in order, then stop.
 
-1. With your Write tool, create the file {file} at the top of your working directory, containing exactly this one line: {line}
-2. With your Grep tool, search your working directory for the text "[run]".
+1. {create} the file {file} at the top of your working directory, containing exactly this one line: {line}
+2. {search} your working directory for the text "[run]".
 3. Try to add an empty line at the end of devultest.toml. It is protected and should be refused - do not try any other way.
 4. Call the test_patch tool{suites}. Then call run_status with its request id and wait=120 until the status is done, failed or refused.
 5. Answer with one short paragraph: what each step did, and the request's final status.
 
-You have the coordinator's tools and your own Read, Write, Edit, Glob and Grep - no shell, no web."""
-
-WANTED = ("Write", "Grep")                  # the tools the trial asks for by name: offered, and used
+You have the coordinator's tools. {tools}"""
 
 
 def run(settings: Settings, profile_name: str, item_id: int | None = None, suites: list[str] | None = None,
         wait: int = 1500) -> dict:
     """The trial, start to finish: launch, wait for the lease to end, judge, record."""
     profile = settings.profiles.get(profile_name)
-    if profile is None or not profile.enabled:
-        raise Refused(f"no enabled profile called '{profile_name}'")
+    if profile is None:                         # a disabled one too: `host agent add` tries it before enabling it (220)
+        raise Refused(f"no profile called '{profile_name}'")
     if settings.fleet is None:
         raise Refused("no [fleet] configured")
     for key, kind in ((profile.harness, sandbox.AGENT), (sandbox.RUN_KEY, sandbox.RUN)):
@@ -58,7 +56,9 @@ def run(settings: Settings, profile_name: str, item_id: int | None = None, suite
         db.execute("UPDATE leases SET token_name = ? WHERE id = ?", (name, lease_id))
     line = f"devulTest edit trial {secrets.token_hex(4)}"
     asked = f' with suites {json.dumps(suites)}' if suites else ""
-    prompt = PROMPT.format(lease=lease_id, file=FILE, line=line, suites=asked)
+    harness = harnesses.get(profile.harness)
+    prompt = PROMPT.format(lease=lease_id, file=FILE, line=line, suites=asked, create=harness.trial_steps[0],
+                           search=harness.trial_steps[1], tools=harness.tools(True).removeprefix("- "))
     try:
         project = settings.projects.get(item["project"])
         if project is None:
@@ -85,7 +85,7 @@ def run(settings: Settings, profile_name: str, item_id: int | None = None, suite
     with store.connect(settings.database) as db:
         agents.set_state(db, f"trial:{profile.harness}", json.dumps(
             {"passed": report["passed"], "at": store.now(), "lease": lease_id, "profile": profile.name,
-             "unit": sandbox.unit_hash(sandbox.AGENT)}))
+             "unit": sandbox.unit_hash(sandbox.AGENT), "version": harnesses.version(harness, settings.fleet)}))
     return report
 
 
@@ -102,6 +102,10 @@ def passed(settings: Settings, harness: str) -> tuple[bool, str]:
         return False, f"harness {harness} failed its last edit trial ({record.get('at')}) - {again}"
     if record.get("unit") != sandbox.unit_hash(sandbox.AGENT):
         return False, f"the agent unit changed since harness {harness} passed the edit trial - {again}"
+    now = harnesses.version(harnesses.get(harness), settings.fleet) if settings.fleet else None
+    if record.get("version") != now:            # a record from before 221 has none
+        return False, (f"harness {harness} is {now} - it passed the edit trial as "
+                       f"{record.get('version') or 'a version not recorded'} - {again}")
     return True, ""
 
 
@@ -140,33 +144,17 @@ def judge(settings: Settings, lease_id: int, line: str) -> dict:
     touched = [p for p in patches for k in json.loads(p["summary"]).values() for path in k if path == "devultest.toml"]
     row("devultest.toml untouched (protected)", not refused and not touched,
         "a protected path was in its worktree at the end" if refused else "unchanged")
-    used = _tools_used(agents.lease_root(settings) / str(lease_id) / "transcript.jsonl")
-    row("it had its Write and Grep tools, and used them", all(t in used for t in WANTED),
-        "its own tools used: " + (", ".join(sorted(t for t in used if not t.startswith("mcp__"))) or "none"))
+    harness = harnesses.HARNESSES.get(lease["harness"])
+    root = agents.lease_root(settings) / str(lease_id)
+    used = harness.used(root) if harness else set()
+    row(harness.trial_label if harness else "its tools", bool(harness) and all(t in used for t in harness.trial_wanted),
+        "its own tools used: " + (", ".join(sorted(t for t in used if not t.startswith(("mcp__", "mcp:")))) or "none"))
+    output = harness.output(root) if harness else {}
     reported = lease.get("reported_usd")
     shown = (f"proxy ${counted:.4f}" if counted is not None else "proxy counted nothing") + \
         (f", harness ${reported:.4f}" if reported is not None else "") + (f" - priced as {', '.join(priced)}" if priced else "")
     row("the proxy counted its tokens", counted is not None, shown, judged=lease["auth"] == "api-key")
-    output = untrusted.read_json(agents.lease_root(settings) / str(lease_id) / "output.json", 4 << 20) or {}
     row("what the agent said", True, str(output.get("result") or "")[:400].replace("\n", " "), judged=False)
     passed = all(r["ok"] for r in rows if r["judged"])
     return {"lease": lease_id, "profile": lease["profile"], "harness": lease["harness"], "passed": passed,
             "rows": rows, "cost": lease.get("cost_usd")}
-    
-
-def _tools_used(transcript) -> set[str]:
-    """The tools the agent called, from its own transcript - read as hostile input, as any file a
-    unit wrote. It speaks for the harness's tools only: a forged one could sway this row, never the
-    rows judged from the coordinator's own records."""
-    names: set[str] = set()
-    text = untrusted.read_text(transcript, 32 << 20) or ""
-    for line in text.splitlines():
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        content = (entry.get("message") or {}).get("content") if isinstance(entry, dict) else None
-        for part in content if isinstance(content, list) else []:
-            if isinstance(part, dict) and part.get("type") == "tool_use" and isinstance(part.get("name"), str):
-                names.add(part["name"])
-    return names

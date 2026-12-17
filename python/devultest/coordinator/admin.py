@@ -42,8 +42,11 @@ def main(args, settings: Settings) -> int:
                       f"of ${cap:.2f}")
                 for name, profile in settings.profiles.items():
                     fallback = agents.get_state(db, f"fallback:{name}") == "1"
+                    standin = any(p.fallback_for == name and p.enabled for p in settings.profiles.values())
+                    state = ("" if not fallback else " - ON FALLBACK" if standin else
+                             f" - OUT OF CREDIT, until `fleet resume {name}`")
                     print(f"  profile {name:<16} {profile.model:<20} {profile.auth:<12} "
-                          f"{'enabled' if profile.enabled else 'disabled'}{' - ON FALLBACK' if fallback else ''}")
+                          f"{'enabled' if profile.enabled else 'disabled'}{state}")
                 for row in agents.recent(db, args.limit):
                     cost = f"${row['cost_usd']:.2f}" if row["cost_usd"] is not None else "-"
                     said = " - ".join(s for s in ("UNCOUNTED by the proxy" if ledger.uncounted(db, row) else "",
