@@ -40,7 +40,19 @@ GROUPS = ("devul", "devul-proxy", "devul-agent", "devul-run")
 MEMBERS = {"devul-agent": "devul", "devul-run": "devul"}   # the coordinator shares leases and boxes through these
 PROXY_KEYS = ("/etc/devultest/anthropic-api-key", "/etc/devultest/claude-oauth-token")   # as the proxy's unit names them
 NOLOGIN = "/usr/sbin/nologin"
-
+LOADS = """import sys
+from pathlib import Path
+from devultest.errors import SetupError
+from devultest.coordinator import settings
+try:
+    settings.load(Path(sys.argv[1]))
+except SetupError as e:
+    print(e)
+    sys.exit(1)
+except Exception as e:
+    print(f"the check itself failed - {type(e).__name__}: {e}")
+    sys.exit(2)
+"""                                 # run by a version's own Python: does that version read this config?
 
 @dataclass(frozen=True)
 class Layout:
@@ -703,9 +715,7 @@ class Host:
     def _loads(self, version: str, path: Path) -> str:
         """'' if a version's own settings.load reads a config - else what it says. Read as the
         coordinator's user, as the coordinator would; nothing is changed."""
-        script = ("import sys\nfrom devultest.coordinator import settings\ntry:\n    settings.load(sys.argv[1])\n"
-                  "except Exception as e:\n    print(e)\n    sys.exit(1)")
-        done = self.system.run([str(self.layout.venvs / version / "bin" / "python"), "-I", "-c", script, str(path)],
+        done = self.system.run([str(self.layout.venvs / version / "bin" / "python"), "-I", "-c", LOADS, str(path)],
                                as_user="devul", check=False)
         return "" if done.returncode == 0 else ((done.stdout or done.stderr).strip().splitlines() or ["(no reason given)"])[-1]
 
